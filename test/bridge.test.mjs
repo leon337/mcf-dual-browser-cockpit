@@ -8,6 +8,63 @@ import path from 'node:path';
 import { LocalAgentBridge } from '../src/main/bridge.mjs';
 import { instanceConfig, atomicJson } from '../src/main/instance.mjs';
 
+function createPendingListenServerFactory() {
+  let listenCallback = null; let completed = false;
+  const server = { listening: false, listenCalls: 0, closeCalls: 0, closeAllCalls: 0, requestTimeout: 0, headersTimeout: 0,
+    setTimeout() {},
+    once(event, listener) { if (event === 'error') this.errorListener = listener; return this; },
+    removeAllListeners(event) { if (event === 'error') this.errorListener = null; return this; },
+    listen(port, host, callback) { this.listenCalls += 1; this.requestedPort = port; this.host = host; listenCallback = callback; },
+    address() { return this.listening ? { port: 49123, address: '127.0.0.1', family: 'IPv4' } : null; },
+    close(callback) { this.closeCalls += 1; this.listening = false; queueMicrotask(callback); },
+    closeAllConnections() { this.closeAllCalls += 1; },
+  };
+  return { server, createServer: () => server, completeListen() { if (!completed && listenCallback) { completed = true; server.listening = true; listenCallback(); } } };
+}
+
+test('Bridge stop waits for pending listen and closes the newly bound server', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mcf-bridge-start-stop-race-'));
+  const pending = createPendingListenServerFactory(); let createServerCalls = 0;
+  const bridge = new LocalAgentBridge({ getWorkspaceWebContents: () => null, captureDir: dir, instanceId: 'startup-race-test', createServer: () => { createServerCalls += 1; return pending.createServer(); } });
+  try {
+    const starting = bridge.start(0); assert.equal(pending.server.listenCalls, 1); assert.equal(bridge.server, null);
+    let stopFinished = false; const stopping = bridge.stop().then(state => { stopFinished = true; return state; });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(stopFinished, false, 'stop waits while listen is pending'); assert.equal(pending.server.closeCalls, 0);
+    pending.completeListen(); const started = await starting; assert.equal(started.enabled, true); assert.equal(started.port, 49123);
+    const stopped = await stopping; assert.equal(stopped.enabled, false); assert.equal(bridge.server, null); assert.equal(bridge.port, null);
+    assert.equal(pending.server.closeCalls, 1); assert.equal(pending.server.closeAllCalls, 1); assert.equal(createServerCalls, 1);
+  } finally { pending.completeListen(); await bridge.stop(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('concurrent Bridge starts share one pending listener', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mcf-bridge-single-start-'));
+  const pending = createPendingListenServerFactory(); let createServerCalls = 0;
+  const bridge = new LocalAgentBridge({ getWorkspaceWebContents: () => null, captureDir: dir, instanceId: 'startup-single-flight-test', createServer: () => { createServerCalls += 1; return pending.createServer(); } });
+  try {
+    const first = bridge.start(0); const second = bridge.start(0); assert.equal(createServerCalls, 1); assert.equal(pending.server.listenCalls, 1);
+    pending.completeListen(); const [a, b] = await Promise.all([first, second]);
+    assert.equal(a.enabled, true); assert.equal(b.enabled, true); assert.equal(bridge.server, pending.server);
+    await bridge.stop(); assert.equal(pending.server.closeCalls, 1);
+  } finally { pending.completeListen(); await bridge.stop(); rmSync(dir, { recursive: true, force: true }); }
+});
+test('Bridge toggle during startup drains the pending listener and ends disabled', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mcf-bridge-toggle-race-'));
+  const pending = createPendingListenServerFactory();
+  const bridge = new LocalAgentBridge({ getWorkspaceWebContents: () => null, captureDir: dir, instanceId: 'startup-toggle-test', createServer: pending.createServer });
+  try {
+    const starting = bridge.start(0);
+    const toggling = bridge.toggle();
+    assert.equal(pending.server.listenCalls, 1);
+    assert.equal(pending.server.closeCalls, 0);
+    pending.completeListen();
+    await starting;
+    const result = await toggling;
+    assert.equal(result.enabled, false);
+    assert.equal(bridge.server, null);
+    assert.equal(pending.server.closeCalls, 1);
+  } finally { pending.completeListen(); await bridge.stop(); rmSync(dir, { recursive: true, force: true }); }
+});
 test('profiles reject traversal and isolate atomic state', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mcf-test-'));
   try {
