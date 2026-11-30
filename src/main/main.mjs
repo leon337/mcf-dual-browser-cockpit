@@ -13,17 +13,18 @@ import { buildAgentSessionDeliveryProbe, isAgentSessionDeliveryConfirmed } from 
 import { buildRestoreSafeStartupPlan } from './startup-policy.mjs';
 import { instanceConfig, atomicJson } from './instance.mjs';
 import { DEFAULT_CONTROL_SETTINGS, CONTROL_SETTINGS_SCHEMA, normalizeControlSettings, validateControlSettings } from './control-settings.mjs';
+import { randomUUID } from 'node:crypto';
+import { PaneRegistry, MAX_PANES_PER_INSTANCE, SUPPORTED_PROVIDERS } from './pane-registry.mjs';
 
-const instance = instanceConfig(process.argv, app.getPath('userData'));
+const legacyUserDataRoot = path.join(app.getPath('appData'), 'mcf-dual-browser-cockpit');
+const instance = instanceConfig(process.argv, legacyUserDataRoot);
 const agentBindings = agentBindingsForProfile(instance.agentProfile);
 mkdirSync(instance.userData, { recursive: true, mode: 0o700 });
 app.setPath('userData', instance.userData);
-// Keep Chromium's sessionData directory stable across app upgrades and launches.
-// Existing installations store persistent partitions under the app-level config
-// directory; moving it per build/profile would make saved website sessions vanish.
-const stableSessionData = path.dirname(path.dirname(instance.userData));
-mkdirSync(stableSessionData, { recursive: true, mode: 0o700 });
-app.setPath('sessionData', stableSessionData);
+// Production keeps the historical shared sessionData root so persistent website
+// partitions survive upgrades. Smoke/test instances may opt into a private root.
+mkdirSync(instance.sessionData, { recursive: true, mode: 0o700 });
+app.setPath('sessionData', instance.sessionData);
 const ownsInstance = app.requestSingleInstanceLock();
 if (!ownsInstance) app.exit(0);
 
@@ -34,12 +35,14 @@ const PRELOAD = path.join(SRC_ROOT, 'preload', 'preload.cjs');
 const RENDERER = path.join(SRC_ROOT, 'renderer', 'index.html');
 const execFileAsync = promisify(execFile);
 
-const HEADER_HEIGHT = 124;
+const APPBAR_HEIGHT = 48;
+const PANE_TOOLBAR_HEIGHT = 64;
 const STATUS_HEIGHT = 28;
 const VIEW_GAP = 8;
-const MIN_PANE = 320;
 const CHATGPT_URL = 'https://chatgpt.com/';
-const WORKSPACE_URL = 'https://www.google.com/';
+const WORKSPACE_URL = 'https://gemini.google.com/app';
+const paneRegistry = new PaneRegistry({ instanceId: instance.id, maxPanes: MAX_PANES_PER_INSTANCE });
+const paneViews = new Map();
 
 let mainWindow = null;
 let chatView = null;
@@ -91,9 +94,10 @@ function normalizeNavigation(input) {
 
 function safeState(key, wc) {
   const history = wc.navigationHistory;
+  const fallback = viewState[key] ?? { url: '', title: key, loading: false, canGoBack: false, canGoForward: false };
   return {
-    url: wc.getURL() || viewState[key].url,
-    title: wc.getTitle() || viewState[key].title,
+    url: wc.getURL() || fallback.url,
+    title: wc.getTitle() || fallback.title,
     loading: wc.isLoading(),
     canGoBack: history.canGoBack(),
     canGoForward: history.canGoForward(),
@@ -187,16 +191,24 @@ function restoredWindowBounds() {
 
 function snapshotRuntimeState() {
   if (!mainWindow || mainWindow.isDestroyed()) return null;
-  const chatUrl = chatView && !chatView.webContents.isDestroyed()
-    ? chatView.webContents.getURL()
-    : restoredRuntimeState?.chat?.url;
-  const workspaceUrl = workspaceView && !workspaceView.webContents.isDestroyed()
-    ? workspaceView.webContents.getURL()
-    : restoredRuntimeState?.workspace?.url;
+  const panes = paneRegistry.list().map((pane) => {
+    const wc = getPane(pane.id);
+    const fallback = restoredRuntimeState?.panes?.find(item => item.id === pane.id);
+    return {
+      id: pane.id,
+      provider: pane.provider,
+      profileId: pane.profileId,
+      label: pane.label,
+      url: normalizeRestoredUrl(wc?.getURL?.() || fallback?.url || pane.initialUrl, pane.provider === 'gemini' ? WORKSPACE_URL : CHATGPT_URL),
+    };
+  });
+  const chatUrl = panes.find(pane => pane.id === 'chat')?.url || CHATGPT_URL;
+  const workspaceUrl = panes.find(pane => pane.id === 'workspace')?.url || WORKSPACE_URL;
   return {
     version: RUNTIME_STATE_VERSION,
-    chat: { url: normalizeRestoredUrl(chatUrl, CHATGPT_URL) },
-    workspace: { url: normalizeRestoredUrl(workspaceUrl, WORKSPACE_URL) },
+    chat: { url: chatUrl },
+    workspace: { url: workspaceUrl },
+    panes,
     splitRatio,
     window: {
       bounds: mainWindow.getNormalBounds(),
@@ -225,7 +237,9 @@ function scheduleRuntimeStatePersist(delay = 250) {
   }, delay);
 }
 
-function configureSession(partition, { chat = false } = {}) {
+function configureSession(partition, { chat = false, provider = 'browser', workspace = false } = {}) {
+  const existing = persistentBrowserSessions.get(partition);
+  if (existing) return existing;
   const ses = session.fromPartition(partition);
   persistentBrowserSessions.set(partition, ses);
 
@@ -238,14 +252,16 @@ function configureSession(partition, { chat = false } = {}) {
     let trusted = false;
     try {
       const host = new URL(details.requestingUrl || webContents.getURL()).hostname;
-      trusted = host === 'chatgpt.com' || host.endsWith('.openai.com') || host.endsWith('.chatgpt.com');
+      trusted = provider === 'gemini'
+        ? host === 'gemini.google.com'
+        : (host === 'chatgpt.com' || host.endsWith('.openai.com') || host.endsWith('.chatgpt.com'));
     } catch {}
 
     const allowedForChat = chat && trusted && ['media', 'clipboard-sanitized-write', 'fullscreen'].includes(permission);
     callback(Boolean(allowedForChat));
   });
 
-  const downloadDir = path.join(app.getPath('downloads'), chat ? 'MCF-ChatGPT' : 'MCF-Workspace');
+  const downloadDir = path.join(app.getPath('downloads'), workspace ? 'MCF-Workspace' : provider === 'gemini' ? 'MCF-Gemini' : provider === 'chatgpt' ? 'MCF-ChatGPT' : 'MCF-Browser');
   ses.on('will-download', (_event, item) => {
     mkdirSync(downloadDir, { recursive: true });
     const filename = sanitizeFileName(item.getFilename());
@@ -1841,78 +1857,122 @@ async function openAgentSession({ agent, mission = null, objective = null }) {
     return { ok: false, error: error.message, session: publicAgentSession(record) };
   }
 }
-function updateViewBounds() {
-  if (!mainWindow || mainWindow.isDestroyed() || !chatView || !workspaceView) return;
-  const [width, height] = mainWindow.getContentSize();
-  if (currentDisplayMode !== 'cockpit') {
-    chatView.setBounds({ x: 0, y: HEADER_HEIGHT, width: 0, height: 0 });
-    workspaceView.setBounds({ x: 0, y: HEADER_HEIGHT, width: 0, height: 0 });
-    return;
+function paneDefaultUrl(provider) {
+  return provider === 'gemini' ? WORKSPACE_URL : CHATGPT_URL;
+}
+
+function panePartition(profileId, legacyId = null) {
+  if (legacyId === 'chat' || profileId === 'chat-main') return 'persist:mcf-chatgpt';
+  if (legacyId === 'workspace' || profileId === 'gemini-main') return 'persist:mcf-workspace';
+  return 'persist:mcf-profile-' + profileId;
+}
+
+function createPaneView({ id, provider, profileId, label = '', url = '', legacyId = null }) {
+  if (!SUPPORTED_PROVIDERS.includes(provider)) throw new Error('unsupported_provider');
+  if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(String(id || ''))) throw new Error('invalid_pane_id');
+  if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(String(profileId || ''))) throw new Error('invalid_profile_id');
+  const registeredPanes = paneRegistry.list();
+  if (registeredPanes.some(pane => pane.id === id)) throw new Error('pane_already_registered');
+  if (registeredPanes.some(pane => pane.profileId === profileId && pane.provider !== provider)) {
+    throw new Error('profile_provider_mismatch');
   }
-  const availableHeight = Math.max(120, height - HEADER_HEIGHT - STATUS_HEIGHT);
-  const usableWidth = Math.max(MIN_PANE * 2 + VIEW_GAP, width - VIEW_GAP);
-  const minRatio = Math.min(0.48, MIN_PANE / usableWidth);
-  const maxRatio = Math.max(0.52, 1 - MIN_PANE / usableWidth);
-  splitRatio = Math.min(maxRatio, Math.max(minRatio, splitRatio));
+  if (profileId === 'chat-main' && provider !== 'chatgpt') throw new Error('profile_provider_mismatch');
+  if (profileId === 'gemini-main' && provider !== 'gemini') throw new Error('profile_provider_mismatch');
+  const partition = panePartition(profileId, legacyId);
+  configureSession(partition, { chat: provider === 'chatgpt', provider, workspace: legacyId === 'workspace' });
+  const view = new WebContentsView({
+    webPreferences: {
+      partition,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      devTools: true,
+      autoplayPolicy: 'no-user-gesture-required',
+    },
+  });
+  paneRegistry.register({
+    id, provider, profileId, partition, label: label || (provider === 'gemini' ? 'Gemini' : 'ChatGPT'),
+    initialUrl: normalizeRestoredUrl(url, paneDefaultUrl(provider)), view,
+  });
+  paneViews.set(id, view);
+  secureWebContents(id, view, partition);
+  mainWindow.contentView.addChildView(view);
+  view.webContents.loadURL(normalizeRestoredUrl(url, paneDefaultUrl(provider))).catch((error) => {
+    emitBridgeEvent({ level: 'error', message: `${id}: ${error.message}` });
+  });
+  return view;
+}
 
-  const leftWidth = Math.floor((width - VIEW_GAP) * splitRatio);
-  const rightX = leftWidth + VIEW_GAP;
-  const rightWidth = Math.max(0, width - rightX);
+function updateViewBounds() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const [width, height] = mainWindow.getContentSize();
+  const panes = paneRegistry.list();
+  const hidden = currentDisplayMode !== 'cockpit';
+  const columns = panes.length <= 1 ? 1 : 2;
+  const rows = Math.max(1, Math.ceil(panes.length / columns));
+  const totalHeight = Math.max(120, height - APPBAR_HEIGHT - STATUS_HEIGHT);
+  const cellWidth = Math.max(1, (width - VIEW_GAP * (columns - 1)) / columns);
+  const cellHeight = Math.max(1, (totalHeight - VIEW_GAP * (rows - 1)) / rows);
 
-  chatView.setBounds({ x: 0, y: HEADER_HEIGHT, width: leftWidth, height: availableHeight });
-  workspaceView.setBounds({ x: rightX, y: HEADER_HEIGHT, width: rightWidth, height: availableHeight });
+  panes.forEach((pane, index) => {
+    const view = paneViews.get(pane.id);
+    if (!view || view.webContents.isDestroyed()) return;
+    if (hidden) {
+      view.setBounds({ x: 0, y: APPBAR_HEIGHT, width: 0, height: 0 });
+      return;
+    }
+    const column = index % columns;
+    const row = Math.floor(index / columns);
+    const x = Math.round(column * (cellWidth + VIEW_GAP));
+    const y = Math.round(APPBAR_HEIGHT + row * (cellHeight + VIEW_GAP) + PANE_TOOLBAR_HEIGHT);
+    const paneWidth = Math.max(1, Math.floor(cellWidth));
+    const paneHeight = Math.max(80, Math.floor(cellHeight - PANE_TOOLBAR_HEIGHT));
+    view.setBounds({ x, y, width: paneWidth, height: paneHeight });
+  });
 
   if (!mainWindow.webContents.isDestroyed()) {
-    mainWindow.webContents.send('browser:state', { pane: 'layout', splitRatio });
+    mainWindow.webContents.send('browser:state', {
+      pane: 'layout', paneCount: panes.length, columns, rows, splitRatio,
+    });
   }
 }
 
 function createViews() {
-  const chatPartition = 'persist:mcf-chatgpt';
-  const workspacePartition = 'persist:mcf-workspace';
-  configureSession(chatPartition, { chat: true });
-  configureSession(workspacePartition, { chat: false });
+  const savedPanes = Array.isArray(restoredRuntimeState?.panes) ? restoredRuntimeState.panes : [];
+  const saved = (id) => savedPanes.find(pane => pane?.id === id);
+  const chatSaved = saved('chat');
+  const workspaceSaved = saved('workspace');
+  const chatUrl = normalizeRestoredUrl(chatSaved?.url || restoredRuntimeState?.chat?.url, CHATGPT_URL);
+  const workspaceUrl = normalizeRestoredUrl(workspaceSaved?.url || restoredRuntimeState?.workspace?.url, WORKSPACE_URL);
 
-  chatView = new WebContentsView({
-    webPreferences: {
-      partition: chatPartition,
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      webSecurity: true,
-      devTools: true,
-      autoplayPolicy: 'no-user-gesture-required',
-    },
+  chatView = createPaneView({
+    id: 'chat', provider: 'chatgpt', profileId: 'chat-main',
+    label: 'ChatGPT · principal', url: chatUrl, legacyId: 'chat',
+  });
+  workspaceView = createPaneView({
+    id: 'workspace', provider: 'gemini', profileId: 'gemini-main',
+    label: 'Gemini · workspace', url: workspaceUrl, legacyId: 'workspace',
   });
 
-  workspaceView = new WebContentsView({
-    webPreferences: {
-      partition: workspacePartition,
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      webSecurity: true,
-      devTools: true,
-      autoplayPolicy: 'no-user-gesture-required',
-    },
-  });
-
-  secureWebContents('chat', chatView, chatPartition);
-  secureWebContents('workspace', workspaceView, workspacePartition);
-
-  mainWindow.contentView.addChildView(chatView);
-  mainWindow.contentView.addChildView(workspaceView);
+  for (const savedPane of savedPanes) {
+    if (!savedPane || ['chat', 'workspace'].includes(savedPane.id)) continue;
+    if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(String(savedPane.id || ''))) continue;
+    if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(String(savedPane.profileId || ''))) continue;
+    if (!SUPPORTED_PROVIDERS.includes(savedPane.provider)) continue;
+    try {
+      createPaneView({
+        id: savedPane.id,
+        provider: savedPane.provider,
+        profileId: savedPane.profileId,
+        label: String(savedPane.label || '').slice(0, 80),
+        url: savedPane.url,
+      });
+    } catch (error) {
+      emitBridgeEvent({ level: 'error', message: `Painel restaurado ${savedPane.id}: ${error.message}` });
+    }
+  }
   updateViewBounds();
-
-  const chatStartUrl = normalizeRestoredUrl(restoredRuntimeState?.chat?.url, CHATGPT_URL);
-  const workspaceStartUrl = normalizeRestoredUrl(restoredRuntimeState?.workspace?.url, WORKSPACE_URL);
-
-  chatView.webContents.loadURL(chatStartUrl).catch((error) => {
-    emitBridgeEvent({ level: 'error', message: `ChatGPT: ${error.message}` });
-  });
-  workspaceView.webContents.loadURL(workspaceStartUrl).catch((error) => {
-    emitBridgeEvent({ level: 'error', message: `Workspace: ${error.message}` });
-  });
 }
 
 function createWindow() {
@@ -1921,7 +1981,7 @@ function createWindow() {
     ...(savedBounds ?? { width: 1500, height: 920 }),
     minWidth: 900,
     minHeight: 620,
-    title: `MCF Dual Browser Cockpit · ${instance.id} · ${instance.agentProfile}`,
+    title: `MCF Multi-Chat Cockpit · ${instance.id} · ${instance.agentProfile}`,
     backgroundColor: '#090d12',
     show: false,
     autoHideMenuBar: true,
@@ -1948,6 +2008,8 @@ function createWindow() {
   bridge = new LocalAgentBridge({
     getWorkspaceWebContents: activeWorkspaceWebContents,
     getPaneWebContents: getPane,
+    getPaneProvider,
+    listPanes: listPaneStates,
     captureDir,
     instanceId: instance.id,
     agentProfile: instance.agentProfile,
@@ -2081,6 +2143,7 @@ function createWindow() {
     paneAgentRuntime = null;
     chatView = null;
     workspaceView = null;
+    paneViews.clear();
     workspaceAuxWindow = null;
     for (const win of agentSessionWindows.values()) {
       if (win && !win.isDestroyed()) win.close();
@@ -2099,9 +2162,73 @@ function activeWorkspaceWebContents() {
 }
 
 function getPane(pane) {
-  if (pane === 'chat') return chatView?.webContents ?? null;
-  if (pane === 'workspace') return activeWorkspaceWebContents();
-  return null;
+  const id = paneRegistry.resolveId(pane);
+  if (!id) return null;
+  if (id === 'workspace') return activeWorkspaceWebContents();
+  return paneRegistry.getWebContents(id);
+}
+
+function getPaneProvider(pane) {
+  return paneRegistry.describe(pane)?.provider ?? null;
+}
+
+function listPaneStates() {
+  return paneRegistry.list().map((pane) => {
+    const wc = getPane(pane.id);
+    return {
+      id: pane.id,
+      pane: pane.id,
+      provider: pane.provider,
+      profileId: pane.profileId,
+      label: pane.label,
+      available: Boolean(wc && !wc.isDestroyed?.()),
+      ...(wc && !wc.isDestroyed?.() ? safeState(pane.id, wc) : {
+        url: null, title: null, loading: false, canGoBack: false, canGoForward: false,
+      }),
+    };
+  });
+}
+
+function createAdditionalPane(input = {}) {
+  if (paneRegistry.list().length >= MAX_PANES_PER_INSTANCE) {
+    return { ok: false, error: 'pane_limit_reached', maxPanes: MAX_PANES_PER_INSTANCE };
+  }
+  const provider = String(input.provider || 'chatgpt').trim().toLowerCase();
+  if (!SUPPORTED_PROVIDERS.includes(provider)) return { ok: false, error: 'unsupported_provider' };
+  const profileId = String(input.profileId || `profile-${provider}-${randomUUID().slice(0, 8)}`)
+    .trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(profileId)) {
+    return { ok: false, error: 'invalid_profile_id' };
+  }
+  const id = 'pane-' + randomUUID().replaceAll('-', '').slice(0, 10);
+  const label = String(input.label || (provider === 'gemini' ? 'Gemini' : 'ChatGPT')).trim().slice(0, 80);
+  const url = normalizeRestoredUrl(input.url, paneDefaultUrl(provider));
+  try {
+    createPaneView({ id, provider, profileId, label, url });
+    viewState[id] = { url, title: label, loading: true, canGoBack: false, canGoForward: false };
+    updateViewBounds();
+    scheduleRuntimeStatePersist();
+    emitBridgeEvent({ level: 'ok', message: `Painel criado: ${label} · ${id}` });
+    return { ok: true, pane: paneRegistry.describe(id), states: listPaneStates() };
+  } catch (error) {
+    return { ok: false, error: error.message || 'pane_create_failed' };
+  }
+}
+
+function closeAdditionalPane(paneId) {
+  const id = paneRegistry.resolveId(paneId);
+  if (!id) return { ok: false, error: 'pane_not_found' };
+  if (['chat', 'workspace'].includes(id)) return { ok: false, error: 'core_pane_cannot_be_closed' };
+  const view = paneViews.get(id);
+  try { if (view) mainWindow?.contentView?.removeChildView(view); } catch {}
+  try { if (view && !view.webContents.isDestroyed()) view.webContents.destroy(); } catch {}
+  paneViews.delete(id);
+  paneRegistry.unregister(id);
+  delete viewState[id];
+  updateViewBounds();
+  scheduleRuntimeStatePersist();
+  emitBridgeEvent({ level: 'info', message: `Painel fechado: ${id}` });
+  return { ok: true, paneId: id, states: listPaneStates() };
 }
 
 async function captureWorkspace() {
@@ -2152,10 +2279,9 @@ function handleTrusted(channel, handler) {
 
 function localControlCatalog() {
   const state=bridge?.getState() ?? {enabled:false,paused:false,busy:false,queueDepth:0};
-  const paneStates=['chat','workspace'].map(pane=>{
-    const wc=getPane(pane);
-    return {pane,available:Boolean(wc && !wc.isDestroyed?.()),loading:Boolean(wc?.isLoading?.())};
-  });
+  const paneStates=listPaneStates().map(pane=>({
+    pane:pane.id,provider:pane.provider,available:pane.available,loading:Boolean(pane.loading),
+  }));
   return buildControlCatalog({bridgeState:state,paneStates});
 }
 handleTrusted('control:catalog', () => ({ok:true,catalog:localControlCatalog()}));
@@ -2206,7 +2332,7 @@ handleTrusted('browser:action', (_event, pane, action) => {
   else if (action === 'forward' && history.canGoForward()) history.goForward();
   else if (action === 'reload') wc.reload();
   else if (action === 'stop') wc.stop();
-  else if (action === 'home') wc.loadURL(pane === 'chat' ? CHATGPT_URL : WORKSPACE_URL);
+  else if (action === 'home') wc.loadURL(paneDefaultUrl(getPaneProvider(pane) || (pane === 'workspace' ? 'gemini' : 'chatgpt')));
   else if (action === 'devtools') wc.openDevTools({ mode: 'detach' });
   else return { ok: false, error: 'invalid_or_unavailable_action' };
 
@@ -2223,11 +2349,15 @@ handleTrusted('browser:open-external', async (_event, pane) => {
 });
 
 handleTrusted('browser:get-states', () => ({
+  panes: listPaneStates(),
   chat: chatView ? safeState('chat', chatView.webContents) : viewState.chat,
   workspace: workspaceView ? safeState('workspace', workspaceView.webContents) : viewState.workspace,
   splitRatio,
+  maxPanes: MAX_PANES_PER_INSTANCE,
 }));
 
+handleTrusted('pane:create', (_event, input) => createAdditionalPane(input ?? {}));
+handleTrusted('pane:close', (_event, paneId) => closeAdditionalPane(paneId));
 handleTrusted('workspace:capture', async () => captureWorkspace());
 
 handleTrusted('bridge:toggle', async () => {

@@ -1,7 +1,7 @@
 {
   "name": "mcf-dual-browser-cockpit",
-  "version": "0.7.6",
-  "description": "Cockpit desktop com ChatGPT e navegador operacional isolados, pronto para integração com MCF/agents.",
+  "version": "0.8.0-alpha.1",
+  "description": "Cockpit MCF para conversas simultâneas em múltiplos painéis, com perfis isolados e integração controlada.",
   "type": "module",
   "main": "src/main/main.mjs",
   "author": "LEANDRO / MCF",
@@ -13,9 +13,9 @@
     "start": "electron .",
     "pack": "electron-builder --dir",
     "dist": "electron-builder",
-    "dist:win": "electron-builder --win nsis portable",
+    "dist:win": "electron-builder --win nsis",
     "dist:linux": "electron-builder --linux AppImage",
-    "check": "node --check src/main/main.mjs && node --check src/main/bridge.mjs && node --check src/main/live-agent-events.mjs && node --check src/preload/preload.cjs && node --check src/main/control-settings.mjs && node --check src/main/message-dom.mjs",
+    "check": "node --check src/main/main.mjs && node --check src/main/instance.mjs && node --check src/main/pane-registry.mjs && node --check src/main/bridge.mjs && node --check src/main/live-agent-events.mjs && node --check src/preload/preload.cjs && node --check src/main/control-settings.mjs && node --check src/main/message-dom.mjs",
     "test": "npm run check && node --test test/*.test.mjs"
   },
   "devDependencies": {
@@ -24,11 +24,13 @@
   },
   "build": {
     "appId": "br.com.mcf.dualbrowsercockpit",
-    "productName": "MCF Dual Browser Cockpit",
+    "productName": "MCF Multi-Chat Cockpit",
     "asar": true,
     "files": [
       "src/**/*",
       "agents/**/*",
+      "capabilities/**/*",
+      "docs/**/*",
       "package.json",
       "README.md",
       "LICENSE"
@@ -41,12 +43,6 @@
       "target": [
         {
           "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "portable",
           "arch": [
             "x64"
           ]

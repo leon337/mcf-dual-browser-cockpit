@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('cockpit', {
     action: (pane, action) => ipcRenderer.invoke('browser:action', pane, action),
     openExternal: (pane) => ipcRenderer.invoke('browser:open-external', pane),
     getStates: () => ipcRenderer.invoke('browser:get-states'),
+    createPane: (input) => ipcRenderer.invoke('pane:create', input),
+    closePane: (paneId) => ipcRenderer.invoke('pane:close', paneId),
     onState: (listener) => {
       const wrapped = (_event, payload) => listener(payload);
       ipcRenderer.on('browser:state', wrapped);

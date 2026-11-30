@@ -1,12 +1,10 @@
 const api = window.cockpit;
 
 const paneGrid = document.getElementById('paneGrid');
-const splitter = document.getElementById('toolbarSplitter');
-const stageDivider = document.getElementById('stageDivider');
-const workspaceAddress = document.getElementById('workspaceAddress');
-const chatUrl = document.getElementById('chatUrl');
-const chatLoading = document.getElementById('chatLoading');
-const workspaceLoading = document.getElementById('workspaceLoading');
+const paneCountLabel = document.getElementById('paneCountLabel');
+const addChatButton = document.getElementById('addChatButton');
+const addChatProvider = document.getElementById('addChatProvider');
+const addChatProfile = document.getElementById('addChatProfile');
 const chatStatus = document.getElementById('chatStatus');
 const workspaceStatus = document.getElementById('workspaceStatus');
 const bridgeButton = document.getElementById('bridgeButton');
@@ -17,7 +15,7 @@ const controlCenter = document.getElementById('controlCenter');
 const controlCenterButton = document.getElementById('controlCenterButton');
 
 let ratio = 0.5;
-let dragging = false;
+let paneList = [];
 let toastTimer = null;
 let refreshTimer = null;
 let refreshQueued = false;
@@ -26,7 +24,7 @@ let controlOpen = false;
 let currentControlPage = 'overview';
 let controlMetadata = { settings: null, instanceId: null, agentProfile: null, version: '0.7.0' };
 let latestSnapshot = null;
-const states = { chat: null, workspace: null };
+const states = Object.create(null);
 const PAGE_COPY = {
   overview: ['Visão geral', 'Estado operacional do cockpit, bridge e runtime local.'],
   observability: ['Observabilidade', 'Eventos locais, estados das missões, identidades e evidências resumidas.'],
@@ -94,9 +92,6 @@ function renderStatusRows(targetId, rows) {
 
 function setRatio(next, notify = true) {
   ratio = Math.min(0.72, Math.max(0.28, Number(next) || 0.5));
-  paneGrid.style.gridTemplateColumns = `${ratio}fr 8px ${1 - ratio}fr`;
-  const gapLeft = Math.floor((window.innerWidth - 8) * ratio);
-  stageDivider.style.left = `${gapLeft}px`;
   if (notify) api.layout.setSplit(ratio);
 }
 
@@ -110,31 +105,95 @@ function selectPresetForRatio(value) {
   selectPreset(preset);
 }
 
-function renderState(pane, state) {
-  states[pane] = state;
-  const isChat = pane === 'chat';
-  const loadingEl = isChat ? chatLoading : workspaceLoading;
-  loadingEl.textContent = state.loading ? 'carregando…' : 'pronto';
-  loadingEl.classList.toggle('idle', !state.loading);
-
-  if (isChat) {
-    chatUrl.textContent = state.url || 'https://chatgpt.com/';
-    chatStatus.textContent = `ChatGPT: ${state.title || 'pronto'}`;
-  } else {
-    if (document.activeElement !== workspaceAddress && state.url) workspaceAddress.value = state.url;
-    workspaceStatus.textContent = `Workspace: ${state.title || 'pronto'}`;
+function renderPaneGrid(panes) {
+  paneList = Array.isArray(panes) ? panes : [];
+  const count = paneList.length;
+  const columns = count <= 1 ? 1 : 2;
+  const rows = Math.max(1, Math.ceil(count / columns));
+  paneGrid.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
+  paneGrid.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+  paneCountLabel.textContent = `${count} / 4 chats`;
+  addChatButton.disabled = count >= 4;
+  addChatButton.title = count >= 4 ? 'Limite de quatro painéis nesta versão' : 'Adicionar uma conversa';
+  addChatProfile.replaceChildren(new Option('Nova sessão isolada', 'new'));
+  const provider = addChatProvider.value || 'chatgpt';
+  for (const pane of paneList.filter(item => item.provider === provider)) {
+    addChatProfile.add(new Option(`Compartilhar perfil de ${pane.label || pane.id}`, pane.profileId));
   }
 
-  document.querySelectorAll(`[data-pane="${pane}"][data-action="back"]`).forEach(btn => btn.disabled = !state.canGoBack);
-  document.querySelectorAll(`[data-pane="${pane}"][data-action="forward"]`).forEach(btn => btn.disabled = !state.canGoForward);
-  if (controlOpen) scheduleSnapshotRefresh();
+  const shells = paneList.map(pane => {
+    const shell = element('article', 'pane-shell');
+    shell.dataset.paneShell = pane.id;
+    shell.dataset.provider = pane.provider;
+    shell.dataset.profileId = pane.profileId;
+    const toolbar = element('div', 'pane-toolbar');
+    const meta = element('div', 'pane-meta');
+    const badge = element('span', `owner-badge ${pane.id === 'chat' ? 'human' : 'agent'}`, pane.provider === 'gemini' ? 'G' : 'C');
+    const label = element('span', 'pane-name', pane.label || (pane.provider === 'gemini' ? 'Gemini' : 'ChatGPT'));
+    label.dataset.paneTitle = pane.id;
+    const engine = element('span', 'engine', pane.provider === 'gemini' ? 'Google Gemini' : 'OpenAI ChatGPT');
+    const loading = element('span', 'loading-label idle', pane.loading ? 'carregando…' : 'pronto');
+    loading.dataset.loadingFor = pane.id;
+    meta.append(badge, label, engine, loading);
+    if (!['chat', 'workspace'].includes(pane.id)) {
+      const close = element('button', 'pane-close', '×');
+      close.type = 'button';
+      close.title = 'Fechar este chat';
+      close.dataset.closePane = pane.id;
+      meta.append(close);
+    }
+    const nav = element('div', 'nav-row');
+    const addNav = (action, text, title) => {
+      const button = element('button', `nav ${action === 'home' ? 'home' : ''}`, text);
+      button.type = 'button'; button.title = title;
+      button.dataset.pane = pane.id; button.dataset.action = action;
+      nav.append(button);
+    };
+    addNav('back', '←', 'Voltar');
+    addNav('forward', '→', 'Avançar');
+    addNav('reload', '↻', 'Recarregar');
+    addNav('home', '⌂', 'Página inicial do provedor');
+    const address = element('input', 'pane-address');
+    address.type = 'text'; address.autocomplete = 'off'; address.spellcheck = false;
+    address.value = pane.url || (pane.provider === 'gemini' ? 'https://gemini.google.com/app' : 'https://chatgpt.com/');
+    address.setAttribute('aria-label', `Endereço ou pesquisa do chat ${pane.label || pane.id}`);
+    address.dataset.addressFor = pane.id;
+    nav.append(address);
+    const go = element('button', 'go', 'IR');
+    go.type = 'button'; go.title = 'Abrir endereço ou pesquisa'; go.dataset.goFor = pane.id;
+    nav.append(go);
+    addNav('devtools', '</>', 'DevTools');
+    const external = element('button', 'nav', '↗');
+    external.type = 'button'; external.title = 'Abrir no navegador padrão'; external.dataset.external = pane.id;
+    nav.append(external);
+    toolbar.append(meta, nav);
+    const empty = element('div', 'pane-empty', pane.loading ? 'Conectando ao provedor…' : 'Sessão de navegador isolada');
+    shell.append(toolbar, empty);
+    return shell;
+  });
+  paneGrid.replaceChildren(...shells);
+  workspaceStatus.textContent = `${count} painéis ativos`;
+  chatStatus.textContent = `${count} chats · ${paneList.filter(item => item.provider === 'chatgpt').length} ChatGPT · ${paneList.filter(item => item.provider === 'gemini').length} Gemini`;
+  for (const pane of paneList) if (states[pane.id]) renderState(pane.id, states[pane.id], false);
 }
 
-async function navigateWorkspace() {
-  const value = workspaceAddress.value.trim();
-  if (!value) return;
-  const result = await api.browser.navigate('workspace', value);
-  if (!result?.ok) setToast('Endereço ou pesquisa inválidos.', 'error');
+function renderState(pane, state, refresh = true) {
+  states[pane] = state;
+  const shell = [...paneGrid.querySelectorAll('[data-pane-shell]')].find(item => item.dataset.paneShell === pane);
+  if (shell) {
+    const loading = shell.querySelector(`[data-loading-for="${pane}"]`);
+    if (loading) {
+      loading.textContent = state.loading ? 'carregando…' : 'pronto';
+      loading.classList.toggle('idle', !state.loading);
+    }
+    const address = shell.querySelector(`[data-address-for="${pane}"]`);
+    if (address && document.activeElement !== address && state.url) address.value = state.url;
+    const title = shell.querySelector(`[data-pane-title="${pane}"]`);
+    if (title && state.title && !paneList.find(item => item.id === pane)?.label) title.textContent = state.title;
+    shell.querySelectorAll(`[data-pane="${pane}"][data-action="back"]`).forEach(btn => btn.disabled = !state.canGoBack);
+    shell.querySelectorAll(`[data-pane="${pane}"][data-action="forward"]`).forEach(btn => btn.disabled = !state.canGoForward);
+  }
+  if (refresh && controlOpen) scheduleSnapshotRefresh();
 }
 
 async function refreshBridge() {
@@ -214,12 +273,13 @@ function renderOverview(snapshot) {
   missionsMetric.className = `metric-value ${failedMissions ? 'warn' : ''}`;
   document.getElementById('missionsMetricNote').textContent = `${activeMissions} em andamento · ${failedMissions} com falha/interrupção`;
 
+  const totalPanes = (snapshot.panes || []).length;
   const paneReady = (snapshot.panes || []).filter(pane => pane.available).length;
   renderStatusRows('overviewStatusList', [
     ['Agent Bridge', bridge.enabled ? 'ONLINE' : 'OFF', bridge.enabled ? 'good' : 'warn'],
     ['Estado da automação', bridge.paused ? 'PAUSED' : bridge.busy ? 'WORKING' : 'IDLE', bridge.paused ? 'warn' : bridge.busy ? 'warn' : 'good'],
     ['Fila de ações', String(bridge.queueDepth ?? 0), ''],
-    ['Painéis disponíveis', `${paneReady}/2`, paneReady === 2 ? 'good' : 'warn'],
+    ['Painéis disponíveis', `${paneReady}/${totalPanes}`, paneReady === totalPanes && totalPanes > 0 ? 'good' : 'warn'],
     ['Perfil de agentes', bridge.agentProfile || controlMetadata.agentProfile || '—', ''],
     ['Última leitura', displayDateTime(snapshot.capturedAt), ''],
   ]);
@@ -243,9 +303,10 @@ function renderBridgeDetails(snapshot) {
   clearAndAppend(paneTarget, (snapshot.panes || []).map(pane => {
     const wrapper = element('div', 'pane-item');
     const head = element('div', 'pane-item-head');
-    head.append(element('span', 'pane-item-name', pane.pane === 'chat' ? 'ChatGPT · painel humano' : 'Workspace · painel operacional'));
+    head.append(element('span', 'pane-item-name', pane.label || pane.pane || pane.id || 'Chat'));
     head.append(statePill(pane.available ? pane.loading ? 'LOADING' : 'AVAILABLE' : 'OFFLINE'));
     wrapper.append(head);
+    wrapper.append(element('span', 'event-meta', [pane.provider, pane.profileId].filter(Boolean).join(' · ')));
     wrapper.append(element('span', 'pane-item-url', pane.url || 'URL não disponível'));
     if (pane.title) wrapper.append(element('span', 'event-meta', pane.title));
     return wrapper;
@@ -389,7 +450,6 @@ async function openControlCenter(page = 'overview') {
   controlOpen = true;
   controlCenter.classList.remove('hidden');
   paneGrid.classList.add('hidden');
-  stageDivider.classList.add('hidden');
   document.body.classList.add('control-mode');
   controlCenterButton.setAttribute('aria-expanded', 'true');
   controlCenterButton.classList.add('selected');
@@ -403,7 +463,6 @@ async function closeControlCenter() {
   controlOpen = false;
   controlCenter.classList.add('hidden');
   paneGrid.classList.remove('hidden');
-  stageDivider.classList.remove('hidden');
   document.body.classList.remove('control-mode');
   controlCenterButton.setAttribute('aria-expanded', 'false');
   controlCenterButton.classList.remove('selected');
@@ -462,37 +521,61 @@ async function saveSettingsForm(event) {
   await refreshControlSnapshot();
 }
 
-document.querySelectorAll('[data-pane][data-action]').forEach(button => {
-  button.addEventListener('click', async () => {
-    const result = await api.browser.action(button.dataset.pane, button.dataset.action);
+async function navigatePane(paneId) {
+  const address = paneGrid.querySelector(`[data-address-for="${paneId}"]`);
+  const value = String(address?.value || '').trim();
+  if (!value) return;
+  const result = await api.browser.navigate(paneId, value);
+  if (!result?.ok) setToast(result?.error || 'Endereço ou pesquisa inválidos.', 'error');
+}
+
+async function addPaneFromToolbar() {
+  if (paneList.length >= 4) return setToast('Limite de quatro chats atingido.', 'error');
+  const provider = addChatProvider.value || 'chatgpt';
+  const selectedProfile = addChatProfile.value;
+  const matchingPane = paneList.find(pane => pane.profileId === selectedProfile && pane.provider === provider);
+  const result = await api.browser.createPane({
+    provider,
+    ...(matchingPane ? { profileId: matchingPane.profileId } : {}),
+    label: provider === 'gemini' ? 'Gemini' : 'ChatGPT',
+  });
+  if (!result?.ok) return setToast(`Não foi possível criar o chat: ${result?.error || 'falha desconhecida'}`, 'error');
+  renderPaneGrid(result.states || []);
+  for (const pane of result.states || []) if (pane.available) renderState(pane.id, pane, false);
+  setToast(`Novo chat ${result.pane?.id || ''} criado.`, 'ok');
+}
+
+addChatButton.addEventListener('click', addPaneFromToolbar);
+addChatProvider.addEventListener('change', () => renderPaneGrid(paneList));
+
+paneGrid.addEventListener('click', async event => {
+  const closeButton = event.target.closest('[data-close-pane]');
+  if (closeButton) {
+    const result = await api.browser.closePane(closeButton.dataset.closePane);
+    if (!result?.ok) return setToast(result?.error || 'Não foi possível fechar o chat.', 'error');
+    delete states[result.paneId];
+    renderPaneGrid(result.states || []);
+    setToast('Chat fechado; perfil persistente preservado.', 'ok');
+    return;
+  }
+  const goButton = event.target.closest('[data-go-for]');
+  if (goButton) return navigatePane(goButton.dataset.goFor);
+  const externalButton = event.target.closest('[data-external]');
+  if (externalButton) {
+    const result = await api.browser.openExternal(externalButton.dataset.external);
+    if (!result?.ok) setToast('Não foi possível abrir o navegador externo.', 'error');
+    return;
+  }
+  const actionButton = event.target.closest('[data-pane][data-action]');
+  if (actionButton) {
+    const result = await api.browser.action(actionButton.dataset.pane, actionButton.dataset.action);
     if (!result?.ok && result?.error) setToast(result.error, 'error');
-  });
+  }
 });
 
-document.querySelectorAll('[data-external]').forEach(button => {
-  button.addEventListener('click', () => api.browser.openExternal(button.dataset.external));
-});
-
-document.querySelectorAll('[data-preset]').forEach(button => {
-  button.addEventListener('click', async () => {
-    const preset = button.dataset.preset;
-    const result = await api.layout.preset(preset);
-    if (result?.ok) {
-      setRatio(result.splitRatio, false);
-      selectPreset(preset);
-    }
-  });
-});
-
-document.getElementById('goButton').addEventListener('click', navigateWorkspace);
-workspaceAddress.addEventListener('keydown', event => {
-  if (event.key === 'Enter') navigateWorkspace();
-});
-
-document.getElementById('captureButton').addEventListener('click', async () => {
-  const result = await api.workspace.capture();
-  if (result?.ok) setToast(`Captura salva em ${result.path}`, 'ok');
-  else setToast('Não foi possível capturar o workspace.', 'error');
+paneGrid.addEventListener('keydown', event => {
+  const address = event.target.closest('[data-address-for]');
+  if (address && event.key === 'Enter') navigatePane(address.dataset.addressFor);
 });
 
 bridgeButton.addEventListener('click', async () => {
@@ -511,35 +594,12 @@ copyTokenButton.addEventListener('click', async () => {
   setToast(result?.ok ? 'Token efêmero copiado.' : 'Bridge não está ativa.', result?.ok ? 'ok' : 'error');
 });
 
-splitter.addEventListener('pointerdown', event => {
-  dragging = true;
-  splitter.setPointerCapture(event.pointerId);
-  selectPreset('');
-});
-splitter.addEventListener('pointermove', event => {
-  if (!dragging) return;
-  setRatio(event.clientX / window.innerWidth);
-});
-splitter.addEventListener('pointerup', event => {
-  dragging = false;
-  if (splitter.hasPointerCapture(event.pointerId)) splitter.releasePointerCapture(event.pointerId);
-});
-splitter.addEventListener('dblclick', () => {
-  setRatio(0.5);
-  selectPreset('balanced');
-});
-
-window.addEventListener('resize', () => setRatio(ratio, false));
-
 api.browser.onState(payload => {
   if (payload.pane === 'layout') {
-    if (typeof payload.splitRatio === 'number') {
-      setRatio(payload.splitRatio, false);
-      selectPresetForRatio(payload.splitRatio);
-    }
+    if (Number.isInteger(payload.paneCount)) paneCountLabel.textContent = `${payload.paneCount} / 4 chats`;
     return;
   }
-  if (payload.pane === 'chat' || payload.pane === 'workspace') renderState(payload.pane, payload);
+  if (payload.pane) renderState(payload.pane, payload);
 });
 
 api.bridge.onEvent(event => {
@@ -624,9 +684,14 @@ window.addEventListener('keydown', event => {
 (async () => {
   const initial = await api.browser.getStates();
   setRatio(initial.splitRatio ?? 0.5, false);
-  selectPresetForRatio(initial.splitRatio ?? 0.5);
-  renderState('chat', initial.chat);
-  renderState('workspace', initial.workspace);
+  const panes = Array.isArray(initial.panes) && initial.panes.length
+    ? initial.panes
+    : [
+      { id: 'chat', pane: 'chat', provider: 'chatgpt', profileId: 'chat-main', label: 'ChatGPT · principal', ...initial.chat },
+      { id: 'workspace', pane: 'workspace', provider: 'gemini', profileId: 'gemini-main', label: 'Gemini · workspace', ...initial.workspace },
+    ];
+  renderPaneGrid(panes);
+  for (const pane of panes) renderState(pane.id || pane.pane, pane, false);
   const metadata = await api.settings.get();
   if (metadata?.ok) {
     controlMetadata = { ...controlMetadata, ...metadata };

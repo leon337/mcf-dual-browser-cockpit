@@ -1,0 +1,90 @@
+/**
+ * Per-instance chat registry. It stores pane identity and profile metadata only;
+ * browser contents, cookies, credentials and live URLs never enter the registry.
+ */
+export const MAX_PANES_PER_INSTANCE = 4;
+export const SUPPORTED_PROVIDERS = Object.freeze(['chatgpt', 'gemini']);
+const PANE_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
+const LEGACY_ALIASES = Object.freeze({
+  emilly: 'chat',
+  emily: 'chat',
+  sophia: 'workspace',
+  sofia: 'workspace',
+});
+
+export class PaneRegistry {
+  #instanceId;
+  #maxPanes;
+  #panes = new Map();
+
+  constructor({ instanceId, maxPanes = MAX_PANES_PER_INSTANCE } = {}) {
+    if (!PANE_ID.test(String(instanceId ?? ''))) throw new TypeError('invalid_instance_id');
+    if (!Number.isInteger(maxPanes) || maxPanes < 2 || maxPanes > MAX_PANES_PER_INSTANCE) {
+      throw new RangeError('invalid_pane_limit');
+    }
+    this.#instanceId = instanceId;
+    this.#maxPanes = maxPanes;
+  }
+
+  register({ id, provider, profileId, partition, label = '', initialUrl = '', view = null } = {}) {
+    if (!PANE_ID.test(String(id ?? ''))) throw new TypeError('invalid_pane_id');
+    if (!SUPPORTED_PROVIDERS.includes(provider)) throw new TypeError('unsupported_provider');
+    if (!PANE_ID.test(String(profileId ?? ''))) throw new TypeError('invalid_profile_id');
+    if (typeof partition !== 'string' || !partition.startsWith('persist:') || partition.length > 120) {
+      throw new TypeError('invalid_partition');
+    }
+    if (typeof label !== 'string' || label.length > 80) throw new TypeError('invalid_label');
+    if (typeof initialUrl !== 'string' || initialUrl.length > 1000) throw new TypeError('invalid_initial_url');
+    if (this.#panes.has(id)) throw new Error('pane_already_registered');
+    if (this.#panes.size >= this.#maxPanes) throw new RangeError('pane_limit_reached');
+    for (const pane of this.#panes.values()) {
+      if (pane.partition === partition
+          && (pane.profileId !== profileId || pane.provider !== provider)) {
+        throw new Error('partition_profile_mismatch');
+      }
+    }
+    const entry = { id, provider, profileId, partition, label, initialUrl, view };
+    this.#panes.set(id, entry);
+    return this.describe(id);
+  }
+
+  resolveId(requested) {
+    if (typeof requested !== 'string') return null;
+    const id = requested.trim().toLowerCase();
+    const resolved = LEGACY_ALIASES[id] ?? id;
+    return this.#panes.has(resolved) ? resolved : null;
+  }
+
+  getWebContents(requested) {
+    const id = this.resolveId(requested);
+    if (!id) return null;
+    const view = this.#panes.get(id).view;
+    const wc = view?.webContents ?? view;
+    return wc && !wc.isDestroyed?.() ? wc : null;
+  }
+
+  describe(requested) {
+    const id = this.resolveId(requested);
+    if (!id) return null;
+    const { provider, profileId, label, initialUrl, view } = this.#panes.get(id);
+    const wc = view?.webContents ?? view;
+    return Object.freeze({
+      instanceId: this.#instanceId,
+      id,
+      provider,
+      profileId,
+      label,
+      initialUrl,
+      available: Boolean(wc && !wc.isDestroyed?.()),
+    });
+  }
+
+  list() {
+    return [...this.#panes.keys()].map(id => this.describe(id));
+  }
+
+  unregister(requested) {
+    const id = this.resolveId(requested);
+    return id ? this.#panes.delete(id) : false;
+  }
+}
