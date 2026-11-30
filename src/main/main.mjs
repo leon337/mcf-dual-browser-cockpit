@@ -15,7 +15,7 @@ import { instanceConfig, atomicJson } from './instance.mjs';
 import { DEFAULT_CONTROL_SETTINGS, CONTROL_SETTINGS_SCHEMA, normalizeControlSettings, validateControlSettings } from './control-settings.mjs';
 import { randomUUID } from 'node:crypto';
 import { PaneRegistry, MAX_PANES_PER_INSTANCE, SUPPORTED_PROVIDERS } from './pane-registry.mjs';
-import { calculatePaneViewLayout } from './pane-layout.mjs';
+import { applyPaneViewBounds } from './pane-view-bounds.mjs';
 import {
   releaseClosedWindowPaneResources,
   reopenAfterWindowTeardown,
@@ -61,6 +61,7 @@ const agentSessionRuntime = new Map();
 const persistentBrowserSessions = new Map();
 let splitRatio = 0.5;
 let currentDisplayMode = 'cockpit';
+let lastPaneLayoutDeferral = null;
 let controlSettings = { ...DEFAULT_CONTROL_SETTINGS };
 let bridge = null;
 let paneAgentRuntime = null;
@@ -1911,14 +1912,12 @@ function createPaneView({ id, provider, profileId, label = '', url = '', legacyI
 }
 
 function updateViewBounds() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  const [width, height] = mainWindow.getContentSize();
   const panes = paneRegistry.list();
-  const hidden = currentDisplayMode !== 'cockpit';
-  const layout = calculatePaneViewLayout({
-    width,
-    height,
-    paneCount: panes.length,
+  const result = applyPaneViewBounds({
+    window: mainWindow,
+    panes,
+    paneViews,
+    displayMode: currentDisplayMode,
     splitRatio,
     appBarHeight: APPBAR_HEIGHT,
     paneToolbarHeight: PANE_TOOLBAR_HEIGHT,
@@ -1926,27 +1925,26 @@ function updateViewBounds() {
     gap: VIEW_GAP,
   });
 
-  panes.forEach((pane, index) => {
-    const view = paneViews.get(pane.id);
-    if (!view || view.webContents.isDestroyed()) return;
-    if (hidden) {
-      view.setBounds({ x: 0, y: APPBAR_HEIGHT, width: 0, height: 0 });
-      return;
+  if (result.status === 'deferred') {
+    if (lastPaneLayoutDeferral !== result.reason) {
+      console.warn('[pane-layout] deferred', { reason: result.reason, width: result.width ?? null, height: result.height ?? null });
+      lastPaneLayoutDeferral = result.reason;
     }
-    view.setBounds(layout.bounds[index]);
-  });
-
-  if (!mainWindow.webContents.isDestroyed()) {
-    mainWindow.webContents.send('browser:state', {
-      pane: 'layout',
-      paneCount: panes.length,
-      columns: layout.columns,
-      rows: layout.rows,
-      splitRatio: layout.ratio,
-    });
+    return;
   }
-}
 
+  if (result.status === 'unavailable') return;
+  lastPaneLayoutDeferral = null;
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
+
+  mainWindow.webContents.send('browser:state', {
+    pane: 'layout',
+    paneCount: result.paneCount,
+    columns: result.columns,
+    rows: result.rows,
+    splitRatio: result.ratio,
+  });
+}
 function createViews() {
   const savedPanes = Array.isArray(restoredRuntimeState?.panes) ? restoredRuntimeState.panes : [];
   const saved = (id) => savedPanes.find(pane => pane?.id === id);
@@ -2135,6 +2133,9 @@ function createWindow() {
   mainWindow.on('move', () => scheduleRuntimeStatePersist());
   mainWindow.on('maximize', () => { updateViewBounds(); scheduleRuntimeStatePersist(); });
   mainWindow.on('unmaximize', () => { updateViewBounds(); scheduleRuntimeStatePersist(); });
+  // Retry a deferred layout after native visibility/state transitions.
+  mainWindow.on('restore', () => updateViewBounds());
+  mainWindow.on('show', () => updateViewBounds());
   mainWindow.on('close', () => {
     try { persistRuntimeState(); } catch (error) {
       console.error('Falha ao persistir sessão no fechamento:', error.message);
