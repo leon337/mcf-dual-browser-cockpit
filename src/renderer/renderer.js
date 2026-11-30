@@ -90,8 +90,23 @@ function renderStatusRows(targetId, rows) {
   }));
 }
 
+function applyPaneGridLayout(count = paneList.length) {
+  const columns = count <= 1 ? 1 : 2;
+  const rows = Math.max(1, Math.ceil(count / columns));
+  if (columns === 1) {
+    paneGrid.style.gridTemplateColumns = 'minmax(0, 1fr)';
+  } else {
+    const first = Number(ratio.toFixed(4));
+    const second = Number((1 - ratio).toFixed(4));
+    paneGrid.style.gridTemplateColumns =
+      'minmax(0, ' + first + 'fr) minmax(0, ' + second + 'fr)';
+  }
+  paneGrid.style.gridTemplateRows = 'repeat(' + rows + ', minmax(0, 1fr))';
+}
+
 function setRatio(next, notify = true) {
   ratio = Math.min(0.72, Math.max(0.28, Number(next) || 0.5));
+  applyPaneGridLayout();
   if (notify) api.layout.setSplit(ratio);
 }
 
@@ -108,10 +123,7 @@ function selectPresetForRatio(value) {
 function renderPaneGrid(panes) {
   paneList = Array.isArray(panes) ? panes : [];
   const count = paneList.length;
-  const columns = count <= 1 ? 1 : 2;
-  const rows = Math.max(1, Math.ceil(count / columns));
-  paneGrid.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
-  paneGrid.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+  applyPaneGridLayout(count);
   paneCountLabel.textContent = `${count} / 4 chats`;
   addChatButton.disabled = count >= 4;
   addChatButton.title = count >= 4 ? 'Limite de quatro painéis nesta versão' : 'Adicionar uma conversa';
@@ -596,7 +608,11 @@ copyTokenButton.addEventListener('click', async () => {
 
 api.browser.onState(payload => {
   if (payload.pane === 'layout') {
-    if (Number.isInteger(payload.paneCount)) paneCountLabel.textContent = `${payload.paneCount} / 4 chats`;
+    if (Number.isFinite(payload.splitRatio)) setRatio(payload.splitRatio, false);
+    if (Number.isInteger(payload.paneCount)) {
+      paneCountLabel.textContent = payload.paneCount + ' / 4 chats';
+      applyPaneGridLayout(payload.paneCount);
+    }
     return;
   }
   if (payload.pane) renderState(payload.pane, payload);
