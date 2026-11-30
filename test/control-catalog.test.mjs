@@ -13,8 +13,11 @@ test('catalog is complete for every declared HTML control and has unique stable 
   const html=source('src/renderer/index.html');
   const controls=[...html.matchAll(/<(button|input|select|form)\b([^>]*)>/g)]
     .map(m=>({tag:m[1],attrs:m[2]}));
-  assert.equal(catalog.uiControls.length,controls.length+1,'also count interactive pointer splitter');
+  assert.equal(catalog.uiControls.length,controls.length+5,'also count the dynamic per-chat navigation, address, go, external and close controls');
   const selectors=catalog.uiControls.map(x=>x.selector);
+  for (const selector of ['[data-pane][data-action]','[data-address-for]','[data-go-for]','[data-external]','[data-close-pane]']) {
+    assert(selectors.includes(selector),`dynamic chat control missing from catalog: ${selector}`);
+  }
   assert.equal(new Set(selectors).size,selectors.length);
   for(const control of controls){
     const attrs=control.attrs;
@@ -25,8 +28,10 @@ test('catalog is complete for every declared HTML control and has unique stable 
     assert(selector,`unidentified element ${control.tag} ${attrs}`);
     assert(selectors.includes(selector),`UI control missing from catalog: ${selector}`);
   }
-  assert(catalog.uiControls.some(x=>x.selector==='#toolbarSplitter'));
+  assert(!catalog.uiControls.some(x=>x.selector==='#toolbarSplitter'));
   assert(!catalog.uiControls.some(x=>x.selector==='#stageDivider'));
+  assert.equal(catalog.contract.twoPanedOnly, false);
+  assert.equal(catalog.contract.maxPanesPerInstance, 4);
 });
 
 test('all exposed preload IPC channels have both trusted handler and catalogue entry',()=>{

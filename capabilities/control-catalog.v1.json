@@ -1,7 +1,7 @@
 {
   "schema": "mcf-dual-browser-control-catalog/v1",
-  "application": "MCF Dual Browser Cockpit",
-  "baselineVersion": "0.7.6",
+  "application": "MCF Multi-Chat Cockpit",
+  "baselineVersion": "0.8.0-alpha.1",
   "ownerRepository": "https://github.com/leon337/mcf-dual-browser-cockpit",
   "contract": {
     "discovery": "GET /v1/control-catalog (authenticated, read-only)",
@@ -9,8 +9,13 @@
     "localCli": "node bin/mcf-cockpit-discover.mjs --instance=notebook",
     "noGenericExecute": true,
     "noTokenInPayload": true,
-    "twoPanedOnly": true,
-    "bridgeRequiresLocalDescriptor": true
+    "twoPanedOnly": false,
+    "bridgeRequiresLocalDescriptor": true,
+    "maxPanesPerInstance": 4,
+    "supportedProviders": [
+      "chatgpt",
+      "gemini"
+    ]
   },
   "limitations": [
     "Buttons in cockpit shell do not have a generic bridge invoke route; IPC can only originate in trusted renderer.",
@@ -18,46 +23,47 @@
     "Agent identity UNBOUND is not READY; browser delivery does not prove canonical agent signature.",
     "Copying token to clipboard requires the native UI and can expose a secret to other local applications.",
     "External navigation, capture and settings are side-effectful; tests use isolated profiles.",
-    "This baseline is 0.7.6 dual-pane, not TRI-agent 0.8.0."
+    "The multi-chat MVP supports up to four registered WebContentsView panes per instance.",
+    "Canonical MCF agent identities and mission envelopes remain bound only to the two core panes chat/workspace."
   ],
   "uiControls": [
     {
-      "id": "[data-preset=\"leandro\"]",
-      "selector": "[data-preset=\"leandro\"]",
-      "tag": "button",
-      "label": "Mais espaço para o ChatGPT",
+      "id": "#addChatProvider",
+      "selector": "#addChatProvider",
+      "tag": "select",
+      "label": "Provedor para o novo chat",
       "native": true,
       "visibleConditional": false,
-      "action": "layout.preset",
-      "channel": "layout:preset",
+      "action": "pane.configure",
+      "channel": null,
       "authority": "trusted-renderer",
-      "risk": "changes-layout",
+      "risk": "changes-ui-only",
       "invocation": "UI only (trusted renderer); no generic HTTP executor"
     },
     {
-      "id": "[data-preset=\"balanced\"]",
-      "selector": "[data-preset=\"balanced\"]",
-      "tag": "button",
-      "label": "Divisão equilibrada",
+      "id": "#addChatProfile",
+      "selector": "#addChatProfile",
+      "tag": "select",
+      "label": "Perfil novo ou compartilhado",
       "native": true,
       "visibleConditional": false,
-      "action": "layout.preset",
-      "channel": "layout:preset",
+      "action": "pane.configure-profile",
+      "channel": null,
       "authority": "trusted-renderer",
-      "risk": "changes-layout",
+      "risk": "changes-ui-only",
       "invocation": "UI only (trusted renderer); no generic HTTP executor"
     },
     {
-      "id": "[data-preset=\"mestre\"]",
-      "selector": "[data-preset=\"mestre\"]",
+      "id": "#addChatButton",
+      "selector": "#addChatButton",
       "tag": "button",
-      "label": "Mais espaço para o navegador operacional",
+      "label": "Adicionar novo chat",
       "native": true,
       "visibleConditional": false,
-      "action": "layout.preset",
-      "channel": "layout:preset",
+      "action": "pane.create",
+      "channel": "pane:create",
       "authority": "trusted-renderer",
-      "risk": "changes-layout",
+      "risk": "creates-browser-surface",
       "invocation": "UI only (trusted renderer); no generic HTTP executor"
     },
     {
@@ -113,214 +119,6 @@
       "invocation": "UI only (trusted renderer); no generic HTTP executor"
     },
     {
-      "id": "[data-pane=\"chat\"][data-action=\"back\"]",
-      "selector": "[data-pane=\"chat\"][data-action=\"back\"]",
-      "tag": "button",
-      "label": "Voltar",
-      "native": true,
-      "visibleConditional": false,
-      "action": "browser.action",
-      "channel": "browser:action",
-      "authority": "trusted-renderer",
-      "risk": "mutates-browser",
-      "invocation": "UI only (trusted renderer); no generic HTTP executor"
-    },
-    {
-      "id": "[data-pane=\"chat\"][data-action=\"forward\"]",
-      "selector": "[data-pane=\"chat\"][data-action=\"forward\"]",
-      "tag": "button",
-      "label": "Avançar",
-      "native": true,
-      "visibleConditional": false,
-      "action": "browser.action",
-      "channel": "browser:action",
-      "authority": "trusted-renderer",
-      "risk": "mutates-browser",
-      "invocation": "UI only (trusted renderer); no generic HTTP executor"
-    },
-    {
-      "id": "[data-pane=\"chat\"][data-action=\"reload\"]",
-      "selector": "[data-pane=\"chat\"][data-action=\"reload\"]",
-      "tag": "button",
-      "label": "Recarregar",
-      "native": true,
-      "visibleConditional": false,
-      "action": "browser.action",
-      "channel": "browser:action",
-      "authority": "trusted-renderer",
-      "risk": "mutates-browser",
-      "invocation": "UI only (trusted renderer); no generic HTTP executor"
-    },
-    {
-      "id": "[data-pane=\"chat\"][data-action=\"home\"]",
-      "selector": "[data-pane=\"chat\"][data-action=\"home\"]",
-      "tag": "button",
-      "label": "ChatGPT",
-      "native": true,
-      "visibleConditional": false,
-      "action": "browser.action",
-      "channel": "browser:action",
-      "authority": "trusted-renderer",
-      "risk": "mutates-browser",
-      "invocation": "UI only (trusted renderer); no generic HTTP executor"
-    },
-    {
-      "id": "[data-pane=\"chat\"][data-action=\"devtools\"]",
-      "selector": "[data-pane=\"chat\"][data-action=\"devtools\"]",
-      "tag": "button",
-      "label": "DevTools",
-      "native": true,
-      "visibleConditional": false,
-      "action": "browser.action",
-      "channel": "browser:action",
-      "authority": "trusted-renderer",
-      "risk": "mutates-browser",
-      "invocation": "UI only (trusted renderer); no generic HTTP executor"
-    },
-    {
-      "id": "[data-external=\"chat\"]",
-      "selector": "[data-external=\"chat\"]",
-      "tag": "button",
-      "label": "Abrir no navegador padrão",
-      "native": true,
-      "visibleConditional": false,
-      "action": "browser.openExternal",
-      "channel": "browser:open-external",
-      "authority": "trusted-renderer",
-      "risk": "external-navigation",
-      "invocation": "UI only (trusted renderer); no generic HTTP executor"
-    },
-    {
-      "id": "toolbarSplitter",
-      "selector": "#toolbarSplitter",
-      "tag": "div",
-      "label": "Arraste para redimensionar",
-      "native": true,
-      "visibleConditional": false,
-      "action": "layout.setSplit / local pointer",
-      "channel": "layout:set-split",
-      "authority": "trusted-renderer",
-      "risk": "changes-layout",
-      "invocation": "UI only (trusted renderer); no generic HTTP executor"
-    },
-    {
-      "id": "[data-pane=\"workspace\"][data-action=\"back\"]",
-      "selector": "[data-pane=\"workspace\"][data-action=\"back\"]",
-      "tag": "button",
-      "label": "Voltar",
-      "native": true,
-      "visibleConditional": false,
-      "action": "browser.action",
-      "channel": "browser:action",
-      "authority": "trusted-renderer",
-      "risk": "mutates-browser",
-      "invocation": "UI only (trusted renderer); no generic HTTP executor"
-    },
-    {
-      "id": "[data-pane=\"workspace\"][data-action=\"forward\"]",
-      "selector": "[data-pane=\"workspace\"][data-action=\"forward\"]",
-      "tag": "button",
-      "label": "Avançar",
-      "native": true,
-      "visibleConditional": false,
-      "action": "browser.action",
-      "channel": "browser:action",
-      "authority": "trusted-renderer",
-      "risk": "mutates-browser",
-      "invocation": "UI only (trusted renderer); no generic HTTP executor"
-    },
-    {
-      "id": "[data-pane=\"workspace\"][data-action=\"reload\"]",
-      "selector": "[data-pane=\"workspace\"][data-action=\"reload\"]",
-      "tag": "button",
-      "label": "Recarregar",
-      "native": true,
-      "visibleConditional": false,
-      "action": "browser.action",
-      "channel": "browser:action",
-      "authority": "trusted-renderer",
-      "risk": "mutates-browser",
-      "invocation": "UI only (trusted renderer); no generic HTTP executor"
-    },
-    {
-      "id": "[data-pane=\"workspace\"][data-action=\"home\"]",
-      "selector": "[data-pane=\"workspace\"][data-action=\"home\"]",
-      "tag": "button",
-      "label": "Página inicial",
-      "native": true,
-      "visibleConditional": false,
-      "action": "browser.action",
-      "channel": "browser:action",
-      "authority": "trusted-renderer",
-      "risk": "mutates-browser",
-      "invocation": "UI only (trusted renderer); no generic HTTP executor"
-    },
-    {
-      "id": "workspaceAddress",
-      "selector": "#workspaceAddress",
-      "tag": "input",
-      "label": "Endereço ou pesquisa",
-      "native": true,
-      "visibleConditional": false,
-      "action": "browser.navigate",
-      "channel": "browser:navigate",
-      "authority": "trusted-renderer",
-      "risk": "external-navigation",
-      "invocation": "UI only (trusted renderer); no generic HTTP executor"
-    },
-    {
-      "id": "goButton",
-      "selector": "#goButton",
-      "tag": "button",
-      "label": "Abrir",
-      "native": true,
-      "visibleConditional": false,
-      "action": "browser.navigate",
-      "channel": "browser:navigate",
-      "authority": "trusted-renderer",
-      "risk": "external-navigation",
-      "invocation": "UI only (trusted renderer); no generic HTTP executor"
-    },
-    {
-      "id": "captureButton",
-      "selector": "#captureButton",
-      "tag": "button",
-      "label": "Capturar janela de trabalho",
-      "native": true,
-      "visibleConditional": false,
-      "action": "workspace.capture",
-      "channel": "workspace:capture",
-      "authority": "trusted-renderer",
-      "risk": "writes-screenshot",
-      "invocation": "UI only (trusted renderer); no generic HTTP executor"
-    },
-    {
-      "id": "[data-pane=\"workspace\"][data-action=\"devtools\"]",
-      "selector": "[data-pane=\"workspace\"][data-action=\"devtools\"]",
-      "tag": "button",
-      "label": "DevTools",
-      "native": true,
-      "visibleConditional": false,
-      "action": "browser.action",
-      "channel": "browser:action",
-      "authority": "trusted-renderer",
-      "risk": "mutates-browser",
-      "invocation": "UI only (trusted renderer); no generic HTTP executor"
-    },
-    {
-      "id": "[data-external=\"workspace\"]",
-      "selector": "[data-external=\"workspace\"]",
-      "tag": "button",
-      "label": "Abrir no navegador padrão",
-      "native": true,
-      "visibleConditional": false,
-      "action": "browser.openExternal",
-      "channel": "browser:open-external",
-      "authority": "trusted-renderer",
-      "risk": "external-navigation",
-      "invocation": "UI only (trusted renderer); no generic HTTP executor"
-    },
-    {
       "id": "[data-control-tab=\"overview\"]",
       "selector": "[data-control-tab=\"overview\"]",
       "tag": "button",
@@ -345,6 +143,19 @@
       "authority": "trusted-renderer",
       "risk": "changes-ui-only",
       "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "[data-control-tab=\"capabilities\"]",
+      "selector": "[data-control-tab=\"capabilities\"]",
+      "tag": "button",
+      "label": "Mecanismos",
+      "native": true,
+      "visibleConditional": false,
+      "action": "switchControlPage",
+      "channel": null,
+      "authority": "trusted-renderer",
+      "risk": "changes-ui-only",
+      "invocation": "UI only"
     },
     {
       "id": "[data-control-tab=\"settings\"]",
@@ -397,6 +208,32 @@
       "authority": "trusted-renderer",
       "risk": "changes-ui-only",
       "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "catalogRefresh",
+      "selector": "#catalogRefresh",
+      "tag": "button",
+      "label": "Atualizar inventário",
+      "native": true,
+      "visibleConditional": false,
+      "action": "discovery.getCatalog",
+      "channel": "control:catalog",
+      "authority": "trusted-renderer",
+      "risk": "read-only",
+      "invocation": "trusted renderer read"
+    },
+    {
+      "id": "catalogCopy",
+      "selector": "#catalogCopy",
+      "tag": "button",
+      "label": "Copiar catálogo JSON",
+      "native": true,
+      "visibleConditional": false,
+      "action": "discovery.copyCatalog",
+      "channel": "control:copy-catalog",
+      "authority": "trusted-renderer",
+      "risk": "clipboard-sanitized",
+      "invocation": "trusted renderer copy of sanitized catalog"
     },
     {
       "id": "settingsForm",
@@ -503,43 +340,69 @@
       "invocation": "UI only (trusted renderer); no generic HTTP executor"
     },
     {
-      "id": "[data-control-tab=\"capabilities\"]",
-      "selector": "[data-control-tab=\"capabilities\"]",
+      "id": "[data-pane][data-action]",
+      "selector": "[data-pane][data-action]",
       "tag": "button",
-      "label": "Mecanismos",
+      "label": "Navegação do painel selecionado",
       "native": true,
       "visibleConditional": false,
-      "action": "switchControlPage",
-      "channel": null,
+      "action": "browser.action",
+      "channel": "browser:action",
       "authority": "trusted-renderer",
-      "risk": "changes-ui-only",
-      "invocation": "UI only"
+      "risk": "mutates-browser",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
     },
     {
-      "id": "catalogRefresh",
-      "selector": "#catalogRefresh",
-      "tag": "button",
-      "label": "Atualizar inventário",
+      "id": "[data-address-for]",
+      "selector": "[data-address-for]",
+      "tag": "input",
+      "label": "Endereço ou pesquisa do chat selecionado",
       "native": true,
       "visibleConditional": false,
-      "action": "discovery.getCatalog",
-      "channel": "control:catalog",
+      "action": "browser.navigate",
+      "channel": "browser:navigate",
       "authority": "trusted-renderer",
-      "risk": "read-only",
-      "invocation": "trusted renderer read"
+      "risk": "external-navigation",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
     },
     {
-      "id": "catalogCopy",
-      "selector": "#catalogCopy",
+      "id": "[data-go-for]",
+      "selector": "[data-go-for]",
       "tag": "button",
-      "label": "Copiar catálogo JSON",
+      "label": "Abrir endereço do chat selecionado",
       "native": true,
       "visibleConditional": false,
-      "action": "discovery.copyCatalog",
-      "channel": "control:copy-catalog",
+      "action": "browser.navigate",
+      "channel": "browser:navigate",
       "authority": "trusted-renderer",
-      "risk": "clipboard-sanitized",
-      "invocation": "trusted renderer copy of sanitized catalog"
+      "risk": "external-navigation",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "[data-external]",
+      "selector": "[data-external]",
+      "tag": "button",
+      "label": "Abrir chat no navegador padrão",
+      "native": true,
+      "visibleConditional": false,
+      "action": "browser.openExternal",
+      "channel": "browser:open-external",
+      "authority": "trusted-renderer",
+      "risk": "external-navigation",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "[data-close-pane]",
+      "selector": "[data-close-pane]",
+      "tag": "button",
+      "label": "Fechar painel adicional",
+      "native": true,
+      "visibleConditional": false,
+      "action": "pane.close",
+      "channel": "pane:close",
+      "authority": "trusted-renderer",
+      "risk": "closes-browser-surface",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
     }
   ],
   "ipcChannels": [
@@ -616,6 +479,22 @@
       "risk": "side-effect"
     },
     {
+      "channel": "control:catalog",
+      "exposedTo": "trusted local renderer via window.cockpit.discovery",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "read-only"
+    },
+    {
+      "channel": "control:copy-catalog",
+      "exposedTo": "trusted local renderer via window.cockpit.discovery",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "clipboard-sanitized"
+    },
+    {
       "channel": "layout:preset",
       "exposedTo": "trusted local renderer via window.cockpit",
       "method": "ipcRenderer.invoke",
@@ -634,6 +513,22 @@
     {
       "channel": "layout:set-split",
       "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "pane:close",
+      "exposedTo": "trusted local renderer via window.cockpit.browser",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "pane:create",
+      "exposedTo": "trusted local renderer via window.cockpit.browser",
       "method": "ipcRenderer.invoke",
       "authorization": "senderFrame+mainWindow.webContents",
       "httpCallable": false,
@@ -662,22 +557,6 @@
       "authorization": "senderFrame+mainWindow.webContents",
       "httpCallable": false,
       "risk": "side-effect"
-    },
-    {
-      "channel": "control:catalog",
-      "exposedTo": "trusted local renderer via window.cockpit.discovery",
-      "method": "ipcRenderer.invoke",
-      "authorization": "senderFrame+mainWindow.webContents",
-      "httpCallable": false,
-      "risk": "read-only"
-    },
-    {
-      "channel": "control:copy-catalog",
-      "exposedTo": "trusted local renderer via window.cockpit.discovery",
-      "method": "ipcRenderer.invoke",
-      "authorization": "senderFrame+mainWindow.webContents",
-      "httpCallable": false,
-      "risk": "clipboard-sanitized"
     }
   ],
   "bridgeRoutes": [

@@ -20,7 +20,9 @@ test('profiles reject traversal and isolate atomic state', () => {
     assert.throws(() => instanceConfig(['--instance=x', '--agent-profile=../escape'], dir));
     for (const c of [a,b]) atomicJson(path.join(c.userData, 'state.json'), { id: c.id });
     assert.equal(JSON.parse(readFileSync(path.join(a.userData, 'state.json'))).id, 'notebook');
-    assert.equal(statSync(path.join(a.userData, 'state.json')).mode & 0o777, 0o600);
+    const stateStat = statSync(path.join(a.userData, 'state.json'));
+    if (process.platform === 'win32') assert.equal(stateStat.isFile(), true);
+    else assert.equal(stateStat.mode & 0o777, 0o600);
   } finally { rmSync(dir, { recursive: true }); }
 });
 
@@ -31,7 +33,14 @@ test('HTTP bridge security and concurrency', async t => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mcf-bridge-'));
   const approved = path.join(dir, 'approved'); mkdirSync(approved);
   const secret = path.join(dir, 'outside.txt'); writeFileSync(secret, 'private');
-  symlinkSync(secret, path.join(approved, 'escape.txt'));
+  try {
+    symlinkSync(secret, path.join(approved, 'escape.txt'));
+  } catch (error) {
+    if (process.platform === 'win32' && error?.code === 'EPERM') {
+      return t.skip('Windows host does not allow symlink creation without elevated privileges or Developer Mode.');
+    }
+    throw error;
+  }
   const wc = {
     isDestroyed: () => false, getURL: () => 'https://example.test/', getTitle: () => 'fixture', isLoading: () => false,
     navigationHistory: { canGoBack: () => false, canGoForward: () => false },
@@ -1301,4 +1310,58 @@ test('recovery checkpoint gates messages and exposes reconcile/cancel lifecycle 
 
   assert.ok(calls.some(call => call[0] === 'reconcile'));
   assert.ok(calls.some(call => call[0] === 'cancel'));
+});
+
+
+test('multi-chat bridge discovers dynamic panes and validates generic chat targets', async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mcf-multichat-bridge-'));
+  const makeContents = (url, title) => ({
+    isDestroyed: () => false,
+    getURL: () => url,
+    getTitle: () => title,
+    isLoading: () => false,
+    navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+    executeJavaScript: async () => ({}),
+  });
+  const contents = {
+    chat: makeContents('https://chatgpt.com/', 'ChatGPT principal'),
+    workspace: makeContents('https://gemini.google.com/app', 'Gemini principal'),
+    'pane-abc123': makeContents('https://chatgpt.com/', 'ChatGPT secundário'),
+  };
+  const inventory = [
+    { id: 'chat', provider: 'chatgpt', profileId: 'chat-main', label: 'ChatGPT principal' },
+    { id: 'workspace', provider: 'gemini', profileId: 'gemini-main', label: 'Gemini principal' },
+    { id: 'pane-abc123', provider: 'chatgpt', profileId: 'chat-main', label: 'ChatGPT secundário' },
+  ];
+  const bridge = new LocalAgentBridge({
+    getWorkspaceWebContents: () => contents.workspace,
+    getPaneWebContents: id => contents[id] || null,
+    getPaneProvider: id => inventory.find(pane => pane.id === id)?.provider || null,
+    listPanes: () => inventory,
+    captureDir: dir,
+    instanceId: 'multi-chat-test',
+  });
+  await bridge.start(0);
+  t.after(async () => { await bridge.stop(); rmSync(dir, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${bridge.port}`;
+  const headers = {
+    Authorization: 'Bearer ' + bridge.token,
+    'X-MCF-Instance': 'multi-chat-test',
+  };
+
+  const discovery = await fetch(base + '/v1/discovery', { headers });
+  assert.equal(discovery.status, 200);
+  const body = await discovery.json();
+  assert.deepEqual(body.discovery.current.panes.map(pane => pane.pane), ['chat', 'workspace', 'pane-abc123']);
+  assert.equal(body.discovery.current.panes[2].provider, 'chatgpt');
+  assert.equal(body.discovery.current.panes[2].profileId, 'chat-main');
+
+  const state = await fetch(base + '/v1/state?pane=pane-abc123', { headers });
+  assert.equal(state.status, 200);
+  const stateBody = await state.json();
+  assert.equal(stateBody.state.pane, 'pane-abc123');
+  assert.equal(stateBody.state.title, 'ChatGPT secundário');
+
+  const unknown = await fetch(base + '/v1/state?pane=pane-unknown', { headers });
+  assert.equal(unknown.status, 400);
 });

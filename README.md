@@ -1,8 +1,8 @@
-# MCF Dual Browser Cockpit
+# MCF Multi-Chat Cockpit
 
-## Descoberta atômica de mecanismos (0.7.5)
+## Multi-Chat MVP 0.8.0-alpha.1 (base 0.7.6)
 
-**Este é o repositório próprio do aplicativo.** O inventário canônico e verificável de **controles UI, IPC e HTTP** está em [`capabilities/control-catalog.v1.json`](capabilities/control-catalog.v1.json), com explicação e tabela completa em [`docs/CONTROL-CATALOG-V1.md`](docs/CONTROL-CATALOG-V1.md).
+**Este é o repositório próprio do aplicativo.** O Multi-Chat MVP mantém até quatro conversas em painéis nativos Electron; a arquitetura, os limites e os procedimentos de QA estão em [`docs/MULTI-CHAT-MVP.md`](docs/MULTI-CHAT-MVP.md). O inventário canônico de **controles UI, IPC e HTTP** permanece em [`capabilities/control-catalog.v1.json`](capabilities/control-catalog.v1.json), com explicação em [`docs/CONTROL-CATALOG-V1.md`](docs/CONTROL-CATALOG-V1.md).
 
 ```bash
 # Estado atual + inventário resumido (sem exibir bearer token)
@@ -13,18 +13,18 @@ node bin/mcf-cockpit-discover.mjs --offline
 
 Com a Bridge ativa, um cliente local autenticado pode fazer `GET /v1/control-catalog` (somente leitura, inclusive em PAUSE); a interface oferece **CONTROLE → Mecanismos** e cópia de JSON sanitizado. O catálogo **não executa** ações nem permite IPC arbitrário: comandos nativos continuam restritos à janela confiável e as rotas POST aplicam seus gates. Use `GET /v1/discovery` para o estado operacional das identidades e missões; não confunda existência de rota com permissão de execução.
 
-**Teste/validação:** `npm test`, `node --test test/control-catalog.test.mjs test/bridge-modern-dom.test.mjs`; smoke Electron isolado antes de atualizar a instalação. O mecanismo TRI 0.8.0 permanece fora deste escopo 0.7.5. Faça backup de perfil e launcher, com rollback dedicado, antes de substituir a versão funcional.
+**Teste/validação:** `npm.cmd run check` e `npm.cmd test`; o smoke Electron deve usar um perfil isolado. O MVP multi-chat permanece em branch de desenvolvimento até revisão, qualificação e decisão separada de release. Faça backup de perfil e launcher, com rollback dedicado, antes de substituir a versão funcional.
 
 
-Aplicação desktop para manter **duas superfícies de navegação independentes** na mesma janela:
+Aplicação desktop para manter **até quatro conversas simultâneas** na mesma janela Electron:
 
-- **LEANDRO / ChatGPT** à esquerda — sessão persistente própria;
-- **MESTRE / Workspace** à direita — navegador operacional isolado;
-- divisor redimensionável e presets 65/35, 50/50 e 35/65;
+- **chat** e **workspace** são os painéis canônicos MCF, com perfis e sessões legados preservados;
+- até dois painéis adicionais podem ser criados e organizados na mesma janela;
+- grade responsiva: uma coluna para um painel e duas colunas para dois a quatro painéis;
 - histórico, voltar/avançar, recarregar, DevTools e abertura externa por painel;
 - downloads separados;
 - captura da área operacional;
-- **Agent Bridge local opcional**, desligado por padrão, para um runtime autorizado controlar somente o navegador da direita.
+- **Agent Bridge local opcional**, desligado por padrão, para um runtime autorizado controlar qualquer painel registrado, respeitando autenticação, pausa e gates.
 
 ## Por que esta arquitetura
 
@@ -37,22 +37,24 @@ Não tentamos encaixar o executável inteiro do Brave ou Firefox dentro da janel
 ```text
 BrowserWindow (casca do cockpit)
 │
-├── WebContentsView: persist:mcf-chatgpt
-│   └── https://chatgpt.com/
+├── PaneRegistry (máximo de quatro painéis)
+│   ├── chat → persist:mcf-chatgpt (identidade MCF canônica)
+│   ├── workspace → persist:mcf-workspace (identidade MCF canônica)
+│   └── pane-* → persist:mcf-profile-<profileId> (conversa genérica)
 │
-├── WebContentsView: persist:mcf-workspace
-│   └── navegador operacional
+├── WebContentsView por chatId
+│   ├── ChatGPT
+│   └── Gemini
 │
-├── IPC mínimo e tipado por superfície
-│   ├── layout
-│   ├── navegação
-│   ├── captura
+├── IPC tipado e restrito ao renderer confiável
+│   ├── layout e navegação
+│   ├── pane:create / pane:close
 │   └── Agent Bridge
 │
 └── LocalAgentBridge [OFF por padrão]
     ├── 127.0.0.1 somente
     ├── token aleatório por execução
-    ├── sem CORS de páginas web
+    ├── fila, pausa e gates existentes
     └── sem endpoint de JavaScript arbitrário
 ```
 
@@ -82,7 +84,7 @@ npm install
 npm run dist:win
 ```
 
-Os artefatos serão criados em `release/` (instalador NSIS e versão portable x64).
+Os artefatos serão criados em `dist/` (instalador NSIS x64 e diretório `win-unpacked`).
 
 ## Gerar AppImage Linux
 
@@ -93,20 +95,22 @@ npm run dist:linux
 
 ## Sessões e dados
 
-O Electron mantém duas partições persistentes separadas:
+O Electron mantém partições persistentes separadas por perfil de navegador:
 
 ```text
 persist:mcf-chatgpt
 persist:mcf-workspace
+persist:mcf-profile-<profileId>
 ```
 
-Cookies, cache, storage e sessão do ChatGPT não são compartilhados automaticamente com o Workspace.
+Cookies, cache e storage são isolados por profileId. Conversas do mesmo provedor podem compartilhar explicitamente o mesmo profileId; provedores diferentes nunca compartilham uma partição.
 
 Downloads:
 
 ```text
 Downloads/MCF-ChatGPT/
-Downloads/MCF-Workspace/
+Downloads/MCF-Gemini/
+Downloads/MCF-Workspace/ (painel canônico legado)
 ```
 
 Capturas:
@@ -171,30 +175,19 @@ O bridge rejeita requisições que tragam um header `Origin`, reduzindo a possib
 
 1. **MESTRE ainda precisa de um runtime/connector para chamar a Agent Bridge.** O app cria a superfície e o contrato local, mas uma sessão normal do ChatGPT não ganha acesso mágico ao `127.0.0.1` do computador.
 2. Alguns provedores OAuth podem bloquear login em navegadores embutidos. O app permite janelas HTTPS de autenticação, mas políticas externas podem variar.
-3. O MVP possui uma aba operacional por lado. Multi-tab real é a evolução natural da V0.3.
+3. O Multi-Chat MVP suporta até quatro painéis por instância; ampliar para seis ou nove exige nova qualificação de consumo e concorrência.
 4. Iframes cross-origin não podem ser inspecionados pelo endpoint DOM do bridge; clique por coordenadas e captura continuam disponíveis.
 
-## Próxima evolução sugerida
+## Roadmap futuro
 
-### V0.3
+### Próximas evoluções
 
-- múltiplas abas reais no Workspace;
-- fila de ações e botão de parada do agente;
-- Human Gate na própria interface;
-- painel de evidências/screenshot antes e depois;
-- downloads visíveis;
-- bookmarks e histórico persistente;
-- adaptador MCP/MCF sobre o `LocalAgentBridge`;
-- allowlist/denylist de domínios por missão;
-- gravação de receipts das ações do navegador.
-
-### V0.4
-
-- integração com Voice Hub;
-- canal de eventos do MCF;
-- missão, agente ativo e handoff na barra superior;
-- visualização de execução em graph/loop;
-- recuperação de sessão e checkpoint.
+- ampliar de quatro para seis ou nove painéis após benchmark de memória/CPU;
+- perfis de provedores adicionais, com adaptadores e allowlists específicos;
+- filtros, grupos e layouts personalizáveis por missão;
+- Human Gate visual e receipts de ações por chat;
+- associação explícita de novos painéis a agentes canônicos, somente após contrato e qualificação MCF próprios;
+- integração com Voice Hub e checkpoints de continuidade.
 
 ## Estrutura
 
@@ -217,7 +210,7 @@ mcf-dual-browser-cockpit/
 
 ## Observação MCF
 
-Este projeto é um **cockpit/Execution Surface**, não uma nova fonte de verdade do MCF. A integração futura deve consumir contratos do runtime e registrar evidências/receipts sem duplicar a governança canônica.
+Este projeto é um **cockpit/Execution Surface**, não uma nova fonte de verdade do MCF. Os painéis adicionais são conversas genéricas; identidades, missões e receipts canônicos continuam vinculados a chat/workspace.
 
 
 ## Streaming de eventos em tempo real
@@ -255,3 +248,12 @@ A tarefa de reconciliação está em [Issue #23](https://github.com/leon337/mcf-
 ## Controle da automação nas Configurações (0.7.5)
 
 Abra **CONTROLE → Configurações → Controle da automação** para ver o estado atual da Agent Bridge e usar **Pausar automação** ou **Retomar automação**. Os estados distinguem bridge desligada, automação pausada, ação em curso e automação liberada. A pausa bloqueia novas ações recebidas pela bridge, mas não cancela a ação que já está em curso. O botão usa o IPC confiável já existente e fica desativado quando a bridge está desligada.
+
+
+## Evolução Multi-Chat — branch de desenvolvimento
+
+O Multi-Chat MVP 0.8.0-alpha.1 substitui a grade fixa por uma grade dinâmica de até quatro WebContentsView, com provedor ChatGPT/Gemini, profileId por partição persistente, navegação individual e descoberta Bridge por chatId. Para smoke/QA, use --user-data-root e --isolated-session-data; não presuma isolamento Chromium usando apenas --instance. A pasta de dados de produção permanece compatível com o caminho histórico.
+
+Os painéis canônicos chat/workspace preservam os perfis e as identidades MCF atuais. Painéis adicionais são conversas genéricas; não são convertidos automaticamente em agentes ou missões MCF.
+
+Consulte [docs/MULTI-CHAT-MVP.md](docs/MULTI-CHAT-MVP.md) para arquitetura, limites, persistência, endpoints e validação. Esta evolução não atualiza a instalação existente, não faz merge em main e não autoriza release.

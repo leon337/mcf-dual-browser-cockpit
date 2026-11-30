@@ -25,7 +25,11 @@ function normalizeAgentSession(session) {
 function normalizePaneState(state) {
   const url = state?.url ?? null;
   return {
-    pane: state?.pane ?? null,
+    pane: state?.pane ?? state?.id ?? null,
+    id: state?.id ?? state?.pane ?? null,
+    provider: state?.provider ?? null,
+    profileId: state?.profileId ?? null,
+    label: state?.label ?? null,
     url,
     title: state?.title ?? null,
     loading: Boolean(state?.loading),

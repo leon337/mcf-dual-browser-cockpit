@@ -1,9 +1,9 @@
 /**
- * In-process pane inventory. No browser content, credentials or URLs are stored.
- * Existing bridge aliases remain supported; new panes use stable IDs.
- * The UI and bridge should share this registry rather than maintain hardcoded lists.
+ * Per-instance chat registry. It stores pane identity and profile metadata only;
+ * browser contents, cookies, credentials and live URLs never enter the registry.
  */
 export const MAX_PANES_PER_INSTANCE = 4;
+export const SUPPORTED_PROVIDERS = Object.freeze(['chatgpt', 'gemini']);
 const PANE_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const LEGACY_ALIASES = Object.freeze({
   emilly: 'chat',
@@ -26,18 +26,24 @@ export class PaneRegistry {
     this.#maxPanes = maxPanes;
   }
 
-  register({ id, provider, partition, view = null } = {}) {
+  register({ id, provider, profileId, partition, label = '', initialUrl = '', view = null } = {}) {
     if (!PANE_ID.test(String(id ?? ''))) throw new TypeError('invalid_pane_id');
-    if (!PANE_ID.test(String(provider ?? ''))) throw new TypeError('invalid_provider');
+    if (!SUPPORTED_PROVIDERS.includes(provider)) throw new TypeError('unsupported_provider');
+    if (!PANE_ID.test(String(profileId ?? ''))) throw new TypeError('invalid_profile_id');
     if (typeof partition !== 'string' || !partition.startsWith('persist:') || partition.length > 120) {
       throw new TypeError('invalid_partition');
     }
+    if (typeof label !== 'string' || label.length > 80) throw new TypeError('invalid_label');
+    if (typeof initialUrl !== 'string' || initialUrl.length > 1000) throw new TypeError('invalid_initial_url');
     if (this.#panes.has(id)) throw new Error('pane_already_registered');
     if (this.#panes.size >= this.#maxPanes) throw new RangeError('pane_limit_reached');
     for (const pane of this.#panes.values()) {
-      if (pane.partition === partition) throw new Error('partition_already_registered');
+      if (pane.partition === partition
+          && (pane.profileId !== profileId || pane.provider !== provider)) {
+        throw new Error('partition_profile_mismatch');
+      }
     }
-    const entry = { id, provider, partition, view };
+    const entry = { id, provider, profileId, partition, label, initialUrl, view };
     this.#panes.set(id, entry);
     return this.describe(id);
   }
@@ -60,13 +66,15 @@ export class PaneRegistry {
   describe(requested) {
     const id = this.resolveId(requested);
     if (!id) return null;
-    const { provider, partition, view } = this.#panes.get(id);
+    const { provider, profileId, label, initialUrl, view } = this.#panes.get(id);
     const wc = view?.webContents ?? view;
     return Object.freeze({
       instanceId: this.#instanceId,
       id,
       provider,
-      partition,
+      profileId,
+      label,
+      initialUrl,
       available: Boolean(wc && !wc.isDestroyed?.()),
     });
   }
