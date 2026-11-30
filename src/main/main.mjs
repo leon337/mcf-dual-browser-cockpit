@@ -2165,8 +2165,14 @@ function createWindow() {
     }
 
     windowTeardown = (async () => {
-      const state = await closingBridge?.stop().catch(() => null);
-      persistBridgeState(state);
+      try {
+        const state = await closingBridge?.stop();
+        persistBridgeState(state);
+        return { ok: true };
+      } catch (error) {
+        console.error('Falha ao encerrar a Agent Bridge antes de reabrir:', error.message);
+        return { ok: false, error };
+      }
     })();
   });
 }

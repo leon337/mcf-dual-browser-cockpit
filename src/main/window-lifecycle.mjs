@@ -16,7 +16,7 @@ export function releaseClosedWindowPaneResources({ paneRegistry, paneViews } = {
 /**
  * Serializes macOS Dock reactivation behind the previous window's teardown.
  * The state checks are repeated after the await to make concurrent activate
- * events idempotent.
+ * events idempotent. An explicit failed result is treated like a rejection.
  */
 export async function reopenAfterWindowTeardown({
   teardown = Promise.resolve(),
@@ -32,9 +32,18 @@ export async function reopenAfterWindowTeardown({
     throw new TypeError('invalid_window_reopen_dependencies');
   }
 
+  let teardownResult;
   try {
-    await teardown;
+    teardownResult = await teardown;
   } catch (error) {
+    onTeardownError(error);
+    return false;
+  }
+
+  if (teardownResult?.ok === false) {
+    const error = teardownResult.error instanceof Error
+      ? teardownResult.error
+      : new Error('window_teardown_failed');
     onTeardownError(error);
     return false;
   }

@@ -128,6 +128,22 @@ test('failed teardown is reported and prevents a duplicate runtime', async () =>
   assert.equal(createCount, 0);
 });
 
+test('resolved teardown failure is reported and prevents Dock reactivation', async () => {
+  const failure = new Error('bridge_stop_failed');
+  const errors = [];
+  let createCount = 0;
+  const reopened = await reopenAfterWindowTeardown({
+    teardown: Promise.resolve({ ok: false, error: failure }),
+    hasOpenWindows: () => false,
+    hasMainWindow: () => false,
+    createWindow: () => { createCount += 1; },
+    onTeardownError: (error) => errors.push(error),
+  });
+
+  assert.equal(reopened, false);
+  assert.deepEqual(errors, [failure]);
+  assert.equal(createCount, 0);
+});
 test('invalid reopen dependencies are rejected', async () => {
   await assert.rejects(
     reopenAfterWindowTeardown({}),
