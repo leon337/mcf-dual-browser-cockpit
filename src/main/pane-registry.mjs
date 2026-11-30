@@ -87,4 +87,10 @@ export class PaneRegistry {
     const id = this.resolveId(requested);
     return id ? this.#panes.delete(id) : false;
   }
+
+  reset() {
+    const previousCount = this.#panes.size;
+    this.#panes.clear();
+    return previousCount;
+  }
 }

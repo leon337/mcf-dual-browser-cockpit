@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { calculatePaneViewLayout } from '../src/main/pane-layout.mjs';
+
+test('two panes use the configured 65/35 split and fill the available width', () => {
+  const layout = calculatePaneViewLayout({
+    width: 1200, height: 900, paneCount: 2, splitRatio: 0.65,
+  });
+
+  assert.equal(layout.columns, 2);
+  assert.deepEqual(layout.columnWidths, [774, 418]);
+  assert.deepEqual(layout.bounds, [
+    { x: 0, y: 112, width: 774, height: 760 },
+    { x: 782, y: 112, width: 418, height: 760 },
+  ]);
+  assert.equal(layout.bounds[1].x + layout.bounds[1].width, 1200);
+});
+
+test('two panes use the configured 35/65 split', () => {
+  const layout = calculatePaneViewLayout({
+    width: 1200, height: 900, paneCount: 2, splitRatio: 0.35,
+  });
+
+  assert.deepEqual(layout.columnWidths, [417, 775]);
+  assert.equal(layout.bounds[1].x, 425);
+  assert.equal(layout.bounds[1].width, 775);
+  assert.equal(layout.bounds[1].x + layout.bounds[1].width, 1200);
+});
+
+test('balanced layout remains 50/50', () => {
+  const layout = calculatePaneViewLayout({
+    width: 1200, height: 900, paneCount: 2, splitRatio: 0.5,
+  });
+  assert.deepEqual(layout.columnWidths, [596, 596]);
+});
+
+test('one pane occupies the complete width', () => {
+  const layout = calculatePaneViewLayout({
+    width: 1200, height: 900, paneCount: 1, splitRatio: 0.65,
+  });
+  assert.equal(layout.columns, 1);
+  assert.deepEqual(layout.columnWidths, [1200]);
+  assert.deepEqual(layout.bounds[0], {
+    x: 0, y: 112, width: 1200, height: 760,
+  });
+});
+
+test('four panes retain two rows and the configured width ratio', () => {
+  const layout = calculatePaneViewLayout({
+    width: 1200, height: 900, paneCount: 4, splitRatio: 0.65,
+  });
+  assert.equal(layout.columns, 2);
+  assert.equal(layout.rows, 2);
+  assert.deepEqual(layout.columnWidths, [774, 418]);
+  assert.deepEqual(layout.bounds.map(({ x, y, width }) => ({ x, y, width })), [
+    { x: 0, y: 112, width: 774 },
+    { x: 782, y: 112, width: 418 },
+    { x: 0, y: 528, width: 774 },
+    { x: 782, y: 528, width: 418 },
+  ]);
+});
+
+test('split ratio is clamped to the supported range', () => {
+  const narrow = calculatePaneViewLayout({
+    width: 1200, height: 900, paneCount: 2, splitRatio: 0.1,
+  });
+  const wide = calculatePaneViewLayout({
+    width: 1200, height: 900, paneCount: 2, splitRatio: 0.9,
+  });
+  assert.equal(narrow.ratio, 0.28);
+  assert.equal(wide.ratio, 0.72);
+});
+
+test('invalid dimensions or pane counts fail closed', () => {
+  assert.throws(() => calculatePaneViewLayout({
+    width: 0, height: 900, paneCount: 2,
+  }), /invalid_width/);
+  assert.throws(() => calculatePaneViewLayout({
+    width: 1200, height: 900, paneCount: -1,
+  }), /invalid_pane_count/);
+  assert.throws(() => calculatePaneViewLayout({
+    width: 1200, height: 900, paneCount: 1.5,
+  }), /invalid_pane_count/);
+});
+
+test('zero registered panes produce no view bounds', () => {
+  const layout = calculatePaneViewLayout({
+    width: 1200, height: 900, paneCount: 0,
+  });
+  assert.deepEqual(layout.bounds, []);
+  assert.equal(layout.columns, 1);
+  assert.equal(layout.rows, 1);
+});

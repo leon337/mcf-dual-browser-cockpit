@@ -15,7 +15,7 @@
     "dist": "electron-builder",
     "dist:win": "electron-builder --win nsis",
     "dist:linux": "electron-builder --linux AppImage",
-    "check": "node --check src/main/main.mjs && node --check src/main/instance.mjs && node --check src/main/pane-registry.mjs && node --check src/main/bridge.mjs && node --check src/main/live-agent-events.mjs && node --check src/preload/preload.cjs && node --check src/main/control-settings.mjs && node --check src/main/message-dom.mjs",
+    "check": "node --check src/main/main.mjs && node --check src/main/instance.mjs && node --check src/main/pane-registry.mjs && node --check src/main/pane-layout.mjs && node --check src/main/window-lifecycle.mjs && node --check src/renderer/renderer.js && node --check src/main/bridge.mjs && node --check src/main/live-agent-events.mjs && node --check src/preload/preload.cjs && node --check src/main/control-settings.mjs && node --check src/main/message-dom.mjs",
     "test": "npm run check && node --test test/*.test.mjs"
   },
   "devDependencies": {

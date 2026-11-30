@@ -15,6 +15,11 @@ import { instanceConfig, atomicJson } from './instance.mjs';
 import { DEFAULT_CONTROL_SETTINGS, CONTROL_SETTINGS_SCHEMA, normalizeControlSettings, validateControlSettings } from './control-settings.mjs';
 import { randomUUID } from 'node:crypto';
 import { PaneRegistry, MAX_PANES_PER_INSTANCE, SUPPORTED_PROVIDERS } from './pane-registry.mjs';
+import { calculatePaneViewLayout } from './pane-layout.mjs';
+import {
+  releaseClosedWindowPaneResources,
+  reopenAfterWindowTeardown,
+} from './window-lifecycle.mjs';
 
 const legacyUserDataRoot = path.join(app.getPath('appData'), 'mcf-dual-browser-cockpit');
 const instance = instanceConfig(process.argv, legacyUserDataRoot);
@@ -45,6 +50,7 @@ const paneRegistry = new PaneRegistry({ instanceId: instance.id, maxPanes: MAX_P
 const paneViews = new Map();
 
 let mainWindow = null;
+let windowTeardown = Promise.resolve();
 let chatView = null;
 let workspaceView = null;
 let workspaceAuxWindow = null;
@@ -1909,11 +1915,16 @@ function updateViewBounds() {
   const [width, height] = mainWindow.getContentSize();
   const panes = paneRegistry.list();
   const hidden = currentDisplayMode !== 'cockpit';
-  const columns = panes.length <= 1 ? 1 : 2;
-  const rows = Math.max(1, Math.ceil(panes.length / columns));
-  const totalHeight = Math.max(120, height - APPBAR_HEIGHT - STATUS_HEIGHT);
-  const cellWidth = Math.max(1, (width - VIEW_GAP * (columns - 1)) / columns);
-  const cellHeight = Math.max(1, (totalHeight - VIEW_GAP * (rows - 1)) / rows);
+  const layout = calculatePaneViewLayout({
+    width,
+    height,
+    paneCount: panes.length,
+    splitRatio,
+    appBarHeight: APPBAR_HEIGHT,
+    paneToolbarHeight: PANE_TOOLBAR_HEIGHT,
+    statusHeight: STATUS_HEIGHT,
+    gap: VIEW_GAP,
+  });
 
   panes.forEach((pane, index) => {
     const view = paneViews.get(pane.id);
@@ -1922,18 +1933,16 @@ function updateViewBounds() {
       view.setBounds({ x: 0, y: APPBAR_HEIGHT, width: 0, height: 0 });
       return;
     }
-    const column = index % columns;
-    const row = Math.floor(index / columns);
-    const x = Math.round(column * (cellWidth + VIEW_GAP));
-    const y = Math.round(APPBAR_HEIGHT + row * (cellHeight + VIEW_GAP) + PANE_TOOLBAR_HEIGHT);
-    const paneWidth = Math.max(1, Math.floor(cellWidth));
-    const paneHeight = Math.max(80, Math.floor(cellHeight - PANE_TOOLBAR_HEIGHT));
-    view.setBounds({ x, y, width: paneWidth, height: paneHeight });
+    view.setBounds(layout.bounds[index]);
   });
 
   if (!mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send('browser:state', {
-      pane: 'layout', paneCount: panes.length, columns, rows, splitRatio,
+      pane: 'layout',
+      paneCount: panes.length,
+      columns: layout.columns,
+      rows: layout.rows,
+      splitRatio: layout.ratio,
     });
   }
 }
@@ -2136,20 +2145,29 @@ function createWindow() {
     mainWindow.focus();
   });
 
-  mainWindow.on('closed', async () => {
-    const state = await bridge?.stop().catch(() => null);
-    persistBridgeState(state);
+  mainWindow.on('closed', () => {
+    const closingBridge = bridge;
+
+    // Release pane IDs and view references before awaiting Bridge shutdown.
+    // macOS can emit "activate" as soon as the Dock reopens the app.
+    releaseClosedWindowPaneResources({ paneRegistry, paneViews });
     bridge = null;
     paneAgentRuntime = null;
     chatView = null;
     workspaceView = null;
-    paneViews.clear();
     workspaceAuxWindow = null;
-    for (const win of agentSessionWindows.values()) {
-      if (win && !win.isDestroyed()) win.close();
-    }
+    const closingAgentSessionWindows = [...agentSessionWindows.values()];
     agentSessionWindows.clear();
     mainWindow = null;
+
+    for (const win of closingAgentSessionWindows) {
+      if (win && !win.isDestroyed()) win.close();
+    }
+
+    windowTeardown = (async () => {
+      const state = await closingBridge?.stop().catch(() => null);
+      persistBridgeState(state);
+    })();
   });
 }
 
@@ -2404,8 +2422,18 @@ app.on('second-instance', () => {
 });
 
 app.on('activate', () => {
-  if (!ownsInstance) return;
-  if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  if (!ownsInstance || BrowserWindow.getAllWindows().length > 0 || mainWindow) return;
+  void reopenAfterWindowTeardown({
+    teardown: windowTeardown,
+    hasOpenWindows: () => BrowserWindow.getAllWindows().length > 0,
+    hasMainWindow: () => Boolean(mainWindow),
+    createWindow,
+    onTeardownError: (error) => {
+      console.error('Falha na limpeza antes de reabrir o Cockpit:', error.message);
+    },
+  }).catch((error) => {
+    console.error('Falha ao reabrir o Cockpit:', error.message);
+  });
 });
 
 let quitAfterSessionFlush = false;
