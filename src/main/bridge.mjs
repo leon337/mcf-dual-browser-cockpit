@@ -256,8 +256,10 @@ export class LocalAgentBridge {
     messageComposerReadyTimeoutMs = 30000,
     messageComposerReadyPollMs = 250,
     onEvent = () => {},
+    createServer = null,
   }) {
     this.getWorkspaceWebContents = getWorkspaceWebContents;
+    this.createServer = typeof createServer === 'function' ? createServer : (...args) => http.createServer(...args);
     this.getPaneWebContents = typeof getPaneWebContents === 'function'
       ? getPaneWebContents
       : (pane) => pane === 'workspace' ? this.getWorkspaceWebContents?.() : null;
@@ -295,6 +297,8 @@ export class LocalAgentBridge {
     this.onEvent = onEvent;
     this.server = null;
     this.port = null;
+    this.startPromise = null;
+    this.stopPromise = null;
     this.token = randomBytes(24).toString('base64url');
     this.liveEvents = new LiveAgentEventBus({
       instanceId: this.instanceId,
@@ -406,11 +410,19 @@ export class LocalAgentBridge {
     return this.getState();
   }
 
-  async start(preferredPort = 47831) {
-    if (this.server) return this.getState();
+  start(preferredPort = 47831) {
+    if (this.stopPromise) return this.stopPromise.then(() => this.start(preferredPort));
+    if (this.server) return Promise.resolve(this.getState());
+    if (this.startPromise) return this.startPromise;
+    const startup = this.#startServer(preferredPort);
+    this.startPromise = startup;
+    startup.finally(() => { if (this.startPromise === startup) this.startPromise = null; }).catch(() => {});
+    return startup;
+  }
 
+  async #startServer(preferredPort) {
     this.token = randomBytes(24).toString('base64url');
-    const server = http.createServer((req, res) => this.#handle(req, res));
+    const server = this.createServer((req, res) => this.#handle(req, res));
     server.requestTimeout = 15000;
     server.headersTimeout = 10000;
     server.setTimeout(30000, socket => socket.destroy());
@@ -425,41 +437,37 @@ export class LocalAgentBridge {
         server.listen(0, '127.0.0.1', () => resolve());
       });
     });
-
     this.server = server;
     const address = server.address();
     this.port = typeof address === 'object' && address ? address.port : preferredPort;
-    this.publishLiveEvent({
-      type: 'BRIDGE_STARTED',
-      source: 'LocalAgentBridge',
-      authority: 'infrastructure',
-      bridge: { host: '127.0.0.1', port: this.port },
-    });
-    this.onEvent({ level: 'ok', message: `Agent Bridge ativo em 127.0.0.1:${this.port}` });
+    this.publishLiveEvent({ type: 'BRIDGE_STARTED', source: 'LocalAgentBridge', authority: 'infrastructure', bridge: { host: '127.0.0.1', port: this.port } });
+    this.onEvent({ level: 'ok', message: 'Agent Bridge ativo em 127.0.0.1:' + this.port });
     return this.getState();
   }
 
-  async stop() {
-    if (!this.server) return this.getState();
-    const server = this.server;
-    this.publishLiveEvent({
-      type: 'BRIDGE_STOPPING',
-      source: 'LocalAgentBridge',
-      authority: 'infrastructure',
-      bridge: { host: '127.0.0.1', port: this.port },
-    });
-    this.liveEvents.disconnectAll();
-    this.server = null;
-    this.port = null;
-    await new Promise((resolve) => { server.close(() => resolve()); server.closeAllConnections(); });
-    this.onEvent({ level: 'info', message: 'Agent Bridge desativado.' });
-    return this.getState();
+  stop() {
+    if (this.stopPromise) return this.stopPromise;
+    const stopping = (async () => {
+      const pendingStartup = this.startPromise;
+      if (pendingStartup) { try { await pendingStartup; } catch { /* Failed startup owns no listener. */ } }
+      if (!this.server) return this.getState();
+      const server = this.server;
+      this.publishLiveEvent({ type: 'BRIDGE_STOPPING', source: 'LocalAgentBridge', authority: 'infrastructure', bridge: { host: '127.0.0.1', port: this.port } });
+      this.liveEvents.disconnectAll();
+      this.server = null;
+      this.port = null;
+      await new Promise((resolve) => { server.close(() => resolve()); server.closeAllConnections(); });
+      this.onEvent({ level: 'info', message: 'Agent Bridge desativado.' });
+      return this.getState();
+    })();
+    this.stopPromise = stopping;
+    stopping.finally(() => { if (this.stopPromise === stopping) this.stopPromise = null; }).catch(() => {});
+    return stopping;
   }
-
-  async toggle() {
-    return this.server ? this.stop() : this.start();
+  toggle() {
+    if (this.stopPromise) return this.stopPromise;
+    return (this.server || this.startPromise) ? this.stop() : this.start();
   }
-
   #drainMutationQueue() {
     if (this.busy) return;
 
