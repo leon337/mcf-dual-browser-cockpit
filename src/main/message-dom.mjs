@@ -152,3 +152,43 @@ export class GenerationStallTracker {
   }
   clear(pane) { this.states.delete(pane); }
 }
+
+/**
+ * DOM-only, read-only turn extraction for ChatGPT panes. Supports the
+ * legacy [data-message-author-role] DOM and the 2026 modern DOM, where
+ * turns are [data-content-search-unit-key="...:user|assistant"] units
+ * and no author-role attribute exists. Serialized into the page with
+ * .toString(), so keep it self-contained and free of imports.
+ * Returns [{ role, text, messageId }] in document order.
+ */
+export function observeTurns(document) {
+  const textOf = node => String(node?.innerText || node?.textContent || '');
+  const legacy = [...document.querySelectorAll('[data-message-author-role]')];
+  if (legacy.length) {
+    return legacy.map(node => ({
+      role: node.getAttribute('data-message-author-role'),
+      text: textOf(node),
+      messageId: node.getAttribute('data-message-id') || null,
+    })).filter(turn => turn.role === 'user' || turn.role === 'assistant');
+  }
+  const units = [...document.querySelectorAll('[data-content-search-unit-key]')];
+  const seen = new Set();
+  const turns = [];
+  for (const node of units) {
+    const key = String(node.getAttribute('data-content-search-unit-key') || '');
+    const role = key.endsWith(':user') ? 'user'
+      : key.endsWith(':assistant') ? 'assistant' : null;
+    if (!role || seen.has(key)) continue;
+    seen.add(key);
+    const ids = String(node.getAttribute('data-chatgpt-search-message-ids') || '')
+      .split(/\s+/).filter(Boolean);
+    turns.push({
+      role,
+      text: textOf(node),
+      messageId: ids[0]
+        || node.getAttribute('data-accepted-prompt-id')
+        || null,
+    });
+  }
+  return turns;
+}

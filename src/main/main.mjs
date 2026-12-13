@@ -18,6 +18,7 @@ import { PaneRegistry, MAX_PANES_PER_INSTANCE, SUPPORTED_PROVIDERS, SHARED_WORKS
 import { normalizeStageMode, stageSlotCapacity } from './pane-layout.mjs';
 import { applyPaneViewBounds } from './pane-view-bounds.mjs';
 import { AUTH_PROBE_SCRIPT, classifyAuthSurface } from './auth-detector.mjs';
+import { observeTurns } from './message-dom.mjs';
 import {
   releaseClosedWindowPaneResources,
   reopenAfterWindowTeardown,
@@ -695,9 +696,10 @@ async function inspectIdentityBootstrap(
     'const expectedUserMessageId=' + JSON.stringify(userMessageId) + ';',
     'const expectedConversationUrl=' + JSON.stringify(expectedConversationUrl) + ';',
     'const expectedProjectRoot=' + JSON.stringify(expectedProjectRoot) + ';',
-    'const messages=[...document.querySelectorAll("[data-message-author-role]")];',
-    'const users=messages.filter(n=>n.getAttribute("data-message-author-role")==="user");',
-    'const textOf=n=>String(n?.innerText||n?.textContent||"");',
+    'const observeTurns=' + observeTurns.toString() + ';',
+    'const messages=observeTurns(document);',
+    'const users=messages.filter(n=>n.role==="user");',
+    'const textOf=n=>String(n?.text||"");',
     'const header="[MCF PANE AGENT IDENTITY]";',
     'const agentNeedle="agent_id: "+agentId;',
     'const sessionNeedle="session_id: "+sessionId;',
@@ -705,14 +707,14 @@ async function inspectIdentityBootstrap(
     'const identityAttempts=users.filter(n=>{const t=textOf(n);return t.includes(header)&&t.includes(agentNeedle);});',
     'const matches=identityAttempts.filter(n=>{const t=textOf(n);return t.includes(sessionNeedle)&&t.includes(digestNeedle);});',
     'let user=null;',
-    'if(expectedUserMessageId){user=matches.find(n=>n.getAttribute("data-message-id")===expectedUserMessageId)||null;}',
+    'if(expectedUserMessageId){user=matches.find(n=>n.messageId===expectedUserMessageId)||null;}',
     'else if(matches.length===1){user=matches[0];}',
     'const userAnchorFound=Boolean(user);',
     'const conflictingAttempt=identityAttempts.some(n=>n!==user);',
     'const userIndex=user?messages.indexOf(user):-1;',
     'let nextUserIndex=messages.length;',
-    'if(userIndex>=0){for(let i=userIndex+1;i<messages.length;i+=1){if(messages[i].getAttribute("data-message-author-role")==="user"){nextUserIndex=i;break;}}}',
-    'const assistants=userIndex>=0?messages.slice(userIndex+1,nextUserIndex).filter(n=>n.getAttribute("data-message-author-role")==="assistant"):[];',
+    'if(userIndex>=0){for(let i=userIndex+1;i<messages.length;i+=1){if(messages[i].role==="user"){nextUserIndex=i;break;}}}',
+    'const assistants=userIndex>=0?messages.slice(userIndex+1,nextUserIndex).filter(n=>n.role==="assistant"):[];',
     'const markerNode=assistants.find(n=>textOf(n).includes(marker))||null;',
     'const markerObserved=Boolean(markerNode);',
     'const url=location.href;',
@@ -723,8 +725,8 @@ async function inspectIdentityBootstrap(
     'ok:true,verified,userAnchorFound,markerObserved,conflictingAttempt,',
     'matchingUserCount:matches.length,identityAttemptCount:identityAttempts.length,',
     'conversationUrlOk,projectRootOk,',
-    'userMessageId:user?.getAttribute("data-message-id")||null,',
-    'assistantMessageId:markerNode?.getAttribute("data-message-id")||null,',
+    'userMessageId:user?.messageId||null,',
+    'assistantMessageId:markerNode?.messageId||null,',
     'url,',
     'error:verified?null:conflictingAttempt?"identity_bootstrap_conflicting_attempt":!userAnchorFound?"identity_bootstrap_user_anchor_not_found":!markerObserved?"identity_bootstrap_marker_not_linked":!conversationUrlOk?"identity_bootstrap_conversation_mismatch":"identity_bootstrap_project_mismatch"',
     '};',
@@ -761,10 +763,9 @@ async function waitForAssistantMarker(pane, marker, timeoutMs = 60000) {
   while (Date.now() < deadline) {
     if (wc.isDestroyed()) return false;
     const found = await wc.executeJavaScript(
-      "(() => [...document.querySelectorAll('[data-message-author-role=\\\"assistant\\\"]')]"
-      + ".some(node => String(node.innerText || node.textContent || '').includes("
-      + JSON.stringify(marker)
-      + ")))()",
+      '(() => { const observeTurns=' + observeTurns.toString() + ';'
+      + ' return observeTurns(document).some(turn => turn.role === "assistant"'
+      + ' && String(turn.text || "").includes(' + JSON.stringify(marker) + ')); })()',
       true,
     ).catch(() => false);
     if (found) return true;
