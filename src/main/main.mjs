@@ -19,6 +19,7 @@ import { normalizeStageMode, stageSlotCapacity } from './pane-layout.mjs';
 import { applyPaneViewBounds } from './pane-view-bounds.mjs';
 import { AUTH_PROBE_SCRIPT, classifyAuthSurface } from './auth-detector.mjs';
 import { observeTurns, observeTurnNodes } from './message-dom.mjs';
+import { isAllowedNavigationUrl, windowOpenDecision } from './window-open-policy.mjs';
 import {
   releaseClosedWindowPaneResources,
   reopenAfterWindowTeardown,
@@ -418,36 +419,38 @@ function schedulePaneAuthCheck(key, delay = 350) {
   paneAuthTimers.set(key, timer);
 }
 
+// Applies the shared window-open/navigation policy to a webContents and,
+// recursively, to every auxiliary window it spawns (OAuth popups often
+// open about:blank first and navigate afterwards; see
+// window-open-policy.mjs). onChildWindow, when given, observes each
+// created child window.
+function applyWindowOpenPolicy(wc, partition, onChildWindow = null) {
+  wc.setWindowOpenHandler(({ url }) => {
+    const decision = windowOpenDecision(url, partition);
+    if (decision.action === 'deny') {
+      emitBridgeEvent({ level: 'info', message: 'Protocolo externo bloqueado.' });
+    }
+    return decision;
+  });
+  wc.on('will-navigate', (event, url) => {
+    if (!isAllowedNavigationUrl(url)) {
+      event.preventDefault();
+      emitBridgeEvent({ level: 'info', message: 'Protocolo externo bloqueado.' });
+    }
+  });
+  wc.on('did-create-window', (childWindow) => {
+    applyWindowOpenPolicy(childWindow.webContents, partition, onChildWindow);
+    if (typeof childWindow.show === 'function') childWindow.show();
+    if (typeof childWindow.focus === 'function') childWindow.focus();
+    if (onChildWindow) onChildWindow(childWindow);
+  });
+}
+
 function secureWebContents(key, view, partition) {
   const wc = view.webContents;
   wc.setAudioMuted(false);
 
-  wc.setWindowOpenHandler(({ url }) => {
-    let parsed;
-    try { parsed = new URL(url); } catch { return { action: 'deny' }; }
-    if (!['http:', 'https:'].includes(parsed.protocol)) {
-      emitBridgeEvent({ level: 'info', message: 'Protocolo externo bloqueado.' });
-      return { action: 'deny' };
-    }
-
-    return {
-      action: 'allow',
-      overrideBrowserWindowOptions: {
-        width: 1080,
-        height: 760,
-        backgroundColor: '#0b0f14',
-        webPreferences: {
-          partition,
-          sandbox: true,
-          contextIsolation: true,
-          nodeIntegration: false,
-          webSecurity: true,
-        },
-      },
-    };
-  });
-
-  wc.on('did-create-window', (childWindow) => {
+  applyWindowOpenPolicy(wc, partition, (childWindow) => {
     let auxSet = paneAuxWindows.get(key);
     if (!auxSet) {
       auxSet = new Set();
@@ -485,18 +488,6 @@ function secureWebContents(key, view, partition) {
       schedulePaneAuthCheck(key, 350);
     });
     schedulePaneAuthCheck(key, 350);
-  });
-
-  wc.on('will-navigate', (event, url) => {
-    try {
-      const parsed = new URL(url);
-      if (!['http:', 'https:'].includes(parsed.protocol)) {
-        event.preventDefault();
-        emitBridgeEvent({ level: 'info', message: 'Protocolo externo bloqueado.' });
-      }
-    } catch {
-      event.preventDefault();
-    }
   });
 
   const eventUrl = () => {
@@ -1905,32 +1896,7 @@ async function markAgentSessionFailed(sessionId, errorMessage) {
 function secureAgentWindow(win) {
   const wc = win.webContents;
   wc.setAudioMuted(false);
-  wc.setWindowOpenHandler(({ url }) => {
-    try {
-      const parsed = new URL(url);
-      if (!['http:', 'https:'].includes(parsed.protocol)) {
-        emitBridgeEvent({ level: 'info', message: 'Protocolo externo bloqueado.' });
-        return { action: 'deny' };
-      }
-    } catch {
-      return { action: 'deny' };
-    }
-    return {
-      action: 'allow',
-      overrideBrowserWindowOptions: {
-        width: 1080,
-        height: 760,
-        backgroundColor: '#0b0f14',
-        webPreferences: {
-          partition: 'persist:mcf-chatgpt',
-          sandbox: true,
-          contextIsolation: true,
-          nodeIntegration: false,
-          webSecurity: true,
-        },
-      },
-    };
-  });
+  applyWindowOpenPolicy(wc, 'persist:mcf-chatgpt');
 }
 
 async function openAgentSession({ agent, mission = null, objective = null }) {
