@@ -1,9 +1,10 @@
 /**
- * Per-instance chat registry. It stores pane identity and profile metadata only;
+ * Per-instance pane registry. It stores pane identity and profile metadata only;
  * browser contents, cookies, credentials and live URLs never enter the registry.
  */
-export const MAX_PANES_PER_INSTANCE = 4;
-export const SUPPORTED_PROVIDERS = Object.freeze(['chatgpt', 'gemini']);
+export const MAX_PANES_PER_INSTANCE = 16;
+export const SUPPORTED_PROVIDERS = Object.freeze(['chatgpt', 'gemini', 'web']);
+export const SHARED_WORKSPACE_PARTITION = 'persist:mcf-workspace';
 const PANE_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const LEGACY_ALIASES = Object.freeze({
   emilly: 'chat',
@@ -37,9 +38,16 @@ export class PaneRegistry {
     if (typeof initialUrl !== 'string' || initialUrl.length > 1000) throw new TypeError('invalid_initial_url');
     if (this.#panes.has(id)) throw new Error('pane_already_registered');
     if (this.#panes.size >= this.#maxPanes) throw new RangeError('pane_limit_reached');
+
+    const isSharedWorkspace = partition === SHARED_WORKSPACE_PARTITION
+      && (provider === 'web' || provider === 'gemini');
+
     for (const pane of this.#panes.values()) {
-      if (pane.partition === partition
-          && (pane.profileId !== profileId || pane.provider !== provider)) {
+      if (pane.partition !== partition) continue;
+      const existingSharedWorkspace = pane.partition === SHARED_WORKSPACE_PARTITION
+        && (pane.provider === 'web' || pane.provider === 'gemini');
+      if (isSharedWorkspace && existingSharedWorkspace) continue;
+      if (pane.profileId !== profileId || pane.provider !== provider) {
         throw new Error('partition_profile_mismatch');
       }
     }

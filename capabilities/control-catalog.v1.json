@@ -11,10 +11,11 @@
     "noTokenInPayload": true,
     "twoPanedOnly": false,
     "bridgeRequiresLocalDescriptor": true,
-    "maxPanesPerInstance": 4,
+    "maxPanesPerInstance": 16,
     "supportedProviders": [
       "chatgpt",
-      "gemini"
+      "gemini",
+      "web"
     ]
   },
   "limitations": [
@@ -23,7 +24,7 @@
     "Agent identity UNBOUND is not READY; browser delivery does not prove canonical agent signature.",
     "Copying token to clipboard requires the native UI and can expose a secret to other local applications.",
     "External navigation, capture and settings are side-effectful; tests use isolated profiles.",
-    "The multi-chat MVP supports up to four registered WebContentsView panes per instance.",
+    "The dynamic stage supports up to sixteen registered WebContentsView panes per instance.",
     "Canonical MCF agent identities and mission envelopes remain bound only to the two core panes chat/workspace."
   ],
   "uiControls": [
@@ -64,6 +65,45 @@
       "channel": "pane:create",
       "authority": "trusted-renderer",
       "risk": "creates-browser-surface",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "stageMode1x",
+      "selector": "#stageMode1x",
+      "tag": "button",
+      "label": "Mostrar 1 painel no palco",
+      "native": true,
+      "visibleConditional": false,
+      "action": "layout.setStageMode",
+      "channel": "layout:set-stage-mode",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "stageMode2x",
+      "selector": "#stageMode2x",
+      "tag": "button",
+      "label": "Mostrar 2 painéis no palco",
+      "native": true,
+      "visibleConditional": false,
+      "action": "layout.setStageMode",
+      "channel": "layout:set-stage-mode",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "stageMode2x2",
+      "selector": "#stageMode2x2",
+      "tag": "button",
+      "label": "Mostrar grade 2x2 no palco",
+      "native": true,
+      "visibleConditional": false,
+      "action": "layout.setStageMode",
+      "channel": "layout:set-stage-mode",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
       "invocation": "UI only (trusted renderer); no generic HTTP executor"
     },
     {
@@ -519,6 +559,14 @@
       "risk": "side-effect"
     },
     {
+      "channel": "layout:set-stage-mode",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
       "channel": "pane:close",
       "exposedTo": "trusted local renderer via window.cockpit.browser",
       "method": "ipcRenderer.invoke",
@@ -528,6 +576,22 @@
     },
     {
       "channel": "pane:create",
+      "exposedTo": "trusted local renderer via window.cockpit.browser",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "pane:focus",
+      "exposedTo": "trusted local renderer via window.cockpit.browser",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "pane:pin",
       "exposedTo": "trusted local renderer via window.cockpit.browser",
       "method": "ipcRenderer.invoke",
       "authorization": "senderFrame+mainWindow.webContents",
@@ -783,6 +847,34 @@
       "authorization": "ephemeral bearer token + instance header",
       "effect": "mutation",
       "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/panes",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; lists active panes and stage state"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/panes/close",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; closes non-core pane"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/panes/focus",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; focuses/pins pane or changes stage mode"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/panes/open",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; opens new dynamic pane up to 16 panes"
     },
     {
       "method": "GET",

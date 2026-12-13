@@ -15,15 +15,35 @@ function pane(id, options = {}) {
   };
 }
 
-test('supports four panes, stable IDs and legacy aliases', () => {
+test('supports up to 16 panes, stable IDs and legacy aliases', () => {
   const r = registry();
-  for (const id of ['chat', 'workspace', 'pane-3', 'pane-4']) r.register(pane(id));
+  const ids = ['chat', 'workspace', ...Array.from({ length: MAX_PANES_PER_INSTANCE - 2 }, (_, i) => `pane-${i + 3}`)];
+  for (const id of ids) r.register(pane(id, { provider: id.startsWith('pane-') ? 'web' : undefined }));
   assert.equal(r.list().length, MAX_PANES_PER_INSTANCE);
+  assert.equal(MAX_PANES_PER_INSTANCE, 16);
   assert.equal(r.resolveId('Emilly'), 'chat');
   assert.equal(r.resolveId('sofia'), 'workspace');
   assert.equal(r.resolveId('PANE-3'), 'pane-3');
-  assert.ok(r.getWebContents('pane-4'));
-  assert.throws(() => r.register(pane('pane-5')), /pane_limit_reached/);
+  assert.ok(r.getWebContents('pane-16'));
+  assert.throws(() => r.register(pane('pane-17', { provider: 'web' })), /pane_limit_reached/);
+});
+
+test('allows web and gemini panes to share persist:mcf-workspace for persistent logins', () => {
+  const r = registry();
+  r.register(pane('workspace', {
+    provider: 'gemini',
+    profileId: 'workspace-shared',
+    partition: 'persist:mcf-workspace',
+  }));
+  r.register(pane('web-1', {
+    provider: 'web',
+    profileId: 'workspace-shared',
+    partition: 'persist:mcf-workspace',
+    initialUrl: 'https://github.com/',
+  }));
+  assert.equal(r.list().length, 2);
+  assert.equal(r.list()[1].provider, 'web');
+  assert.equal(r.list()[1].profileId, 'workspace-shared');
 });
 
 test('allows the same account profile to back multiple conversations', () => {

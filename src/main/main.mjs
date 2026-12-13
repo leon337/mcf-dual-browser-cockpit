@@ -14,7 +14,8 @@ import { buildRestoreSafeStartupPlan } from './startup-policy.mjs';
 import { instanceConfig, atomicJson } from './instance.mjs';
 import { DEFAULT_CONTROL_SETTINGS, CONTROL_SETTINGS_SCHEMA, normalizeControlSettings, validateControlSettings } from './control-settings.mjs';
 import { randomUUID } from 'node:crypto';
-import { PaneRegistry, MAX_PANES_PER_INSTANCE, SUPPORTED_PROVIDERS } from './pane-registry.mjs';
+import { PaneRegistry, MAX_PANES_PER_INSTANCE, SUPPORTED_PROVIDERS, SHARED_WORKSPACE_PARTITION } from './pane-registry.mjs';
+import { normalizeStageMode, stageSlotCapacity } from './pane-layout.mjs';
 import { applyPaneViewBounds } from './pane-view-bounds.mjs';
 import {
   releaseClosedWindowPaneResources,
@@ -41,11 +42,13 @@ const RENDERER = path.join(SRC_ROOT, 'renderer', 'index.html');
 const execFileAsync = promisify(execFile);
 
 const APPBAR_HEIGHT = 48;
+const STAGE_STRIP_HEIGHT = 36;
 const PANE_TOOLBAR_HEIGHT = 64;
 const STATUS_HEIGHT = 28;
 const VIEW_GAP = 8;
 const CHATGPT_URL = 'https://chatgpt.com/';
 const WORKSPACE_URL = 'https://gemini.google.com/app';
+const WEB_DEFAULT_URL = 'https://www.google.com/';
 const paneRegistry = new PaneRegistry({ instanceId: instance.id, maxPanes: MAX_PANES_PER_INSTANCE });
 const paneViews = new Map();
 
@@ -59,7 +62,11 @@ const agentSessionRuntime = new Map();
 // Stable persistent partitions keep browser cookies and site storage within this
 // instance profile; credentials are never exported to a plaintext session vault.
 const persistentBrowserSessions = new Map();
-let splitRatio = 0.5;
+let splitRatio = 0.36;
+let stageMode = '1x';
+let pinnedPaneId = 'chat';
+let stagePaneOrder = [];
+let agentActivePaneId = null;
 let currentDisplayMode = 'cockpit';
 let lastPaneLayoutDeferral = null;
 let controlSettings = { ...DEFAULT_CONTROL_SETTINGS };
@@ -206,7 +213,7 @@ function snapshotRuntimeState() {
       provider: pane.provider,
       profileId: pane.profileId,
       label: pane.label,
-      url: normalizeRestoredUrl(wc?.getURL?.() || fallback?.url || pane.initialUrl, pane.provider === 'gemini' ? WORKSPACE_URL : CHATGPT_URL),
+      url: normalizeRestoredUrl(wc?.getURL?.() || fallback?.url || pane.initialUrl, paneDefaultUrl(pane.provider)),
     };
   });
   const chatUrl = panes.find(pane => pane.id === 'chat')?.url || CHATGPT_URL;
@@ -217,6 +224,9 @@ function snapshotRuntimeState() {
     workspace: { url: workspaceUrl },
     panes,
     splitRatio,
+    stageMode,
+    pinnedPaneId,
+    stagePaneOrder: [...stagePaneOrder],
     window: {
       bounds: mainWindow.getNormalBounds(),
       maximized: mainWindow.isMaximized(),
@@ -1865,13 +1875,61 @@ async function openAgentSession({ agent, mission = null, objective = null }) {
   }
 }
 function paneDefaultUrl(provider) {
-  return provider === 'gemini' ? WORKSPACE_URL : CHATGPT_URL;
+  if (provider === 'gemini') return WORKSPACE_URL;
+  if (provider === 'web') return WEB_DEFAULT_URL;
+  return CHATGPT_URL;
+}
+
+function deriveLabelForPane(provider, url = '') {
+  if (provider === 'gemini') return 'Gemini';
+  if (provider === 'chatgpt') return 'ChatGPT';
+  try {
+    const parsed = new URL(url);
+    return parsed.hostname.replace(/^www\./i, '').slice(0, 40) || 'Web';
+  } catch {
+    return 'Web';
+  }
 }
 
 function panePartition(profileId, legacyId = null) {
   if (legacyId === 'chat' || profileId === 'chat-main') return 'persist:mcf-chatgpt';
-  if (legacyId === 'workspace' || profileId === 'gemini-main') return 'persist:mcf-workspace';
+  if (legacyId === 'workspace' || profileId === 'gemini-main' || profileId === 'workspace-shared') {
+    return SHARED_WORKSPACE_PARTITION;
+  }
   return 'persist:mcf-profile-' + profileId;
+}
+
+function syncStageOrder() {
+  const allIds = paneRegistry.list().map(pane => pane.id);
+  if (!allIds.length) {
+    pinnedPaneId = null;
+    stagePaneOrder = [];
+    return;
+  }
+  if (!pinnedPaneId || !allIds.includes(pinnedPaneId)) {
+    pinnedPaneId = allIds.includes('chat') ? 'chat' : allIds[0];
+  }
+  stagePaneOrder = [
+    ...stagePaneOrder.filter(id => id !== pinnedPaneId && allIds.includes(id)),
+    ...allIds.filter(id => id !== pinnedPaneId && !stagePaneOrder.includes(id)),
+  ];
+}
+
+function getStageState() {
+  syncStageOrder();
+  const capacity = stageSlotCapacity(stageMode);
+  const visibleStageIds = stagePaneOrder.slice(0, capacity);
+  const hiddenStageIds = stagePaneOrder.slice(capacity);
+  return {
+    layoutMode: 'stage',
+    stageMode,
+    pinnedPaneId,
+    stagePaneOrder: [...stagePaneOrder],
+    visibleStageIds,
+    hiddenStageIds,
+    agentActivePaneId,
+    maxPanes: MAX_PANES_PER_INSTANCE,
+  };
 }
 
 function createPaneView({ id, provider, profileId, label = '', url = '', legacyId = null }) {
@@ -1880,13 +1938,14 @@ function createPaneView({ id, provider, profileId, label = '', url = '', legacyI
   if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(String(profileId || ''))) throw new Error('invalid_profile_id');
   const registeredPanes = paneRegistry.list();
   if (registeredPanes.some(pane => pane.id === id)) throw new Error('pane_already_registered');
-  if (registeredPanes.some(pane => pane.profileId === profileId && pane.provider !== provider)) {
+  const partition = panePartition(profileId, legacyId);
+  const isSharedWorkspace = partition === SHARED_WORKSPACE_PARTITION && (provider === 'web' || provider === 'gemini');
+  if (!isSharedWorkspace && registeredPanes.some(pane => pane.profileId === profileId && pane.provider !== provider)) {
     throw new Error('profile_provider_mismatch');
   }
   if (profileId === 'chat-main' && provider !== 'chatgpt') throw new Error('profile_provider_mismatch');
   if (profileId === 'gemini-main' && provider !== 'gemini') throw new Error('profile_provider_mismatch');
-  const partition = panePartition(profileId, legacyId);
-  configureSession(partition, { chat: provider === 'chatgpt', provider, workspace: legacyId === 'workspace' });
+  configureSession(partition, { chat: provider === 'chatgpt', provider, workspace: legacyId === 'workspace' || isSharedWorkspace });
   const view = new WebContentsView({
     webPreferences: {
       partition,
@@ -1898,28 +1957,35 @@ function createPaneView({ id, provider, profileId, label = '', url = '', legacyI
       autoplayPolicy: 'no-user-gesture-required',
     },
   });
+  const targetUrl = normalizeRestoredUrl(url, paneDefaultUrl(provider));
   paneRegistry.register({
-    id, provider, profileId, partition, label: label || (provider === 'gemini' ? 'Gemini' : 'ChatGPT'),
-    initialUrl: normalizeRestoredUrl(url, paneDefaultUrl(provider)), view,
+    id, provider, profileId, partition, label: label || deriveLabelForPane(provider, targetUrl),
+    initialUrl: targetUrl, view,
   });
   paneViews.set(id, view);
   secureWebContents(id, view, partition);
   mainWindow.contentView.addChildView(view);
-  view.webContents.loadURL(normalizeRestoredUrl(url, paneDefaultUrl(provider))).catch((error) => {
+  view.webContents.loadURL(targetUrl).catch((error) => {
     emitBridgeEvent({ level: 'error', message: `${id}: ${error.message}` });
   });
   return view;
 }
 
 function updateViewBounds() {
+  syncStageOrder();
   const panes = paneRegistry.list();
   const result = applyPaneViewBounds({
     window: mainWindow,
     panes,
     paneViews,
     displayMode: currentDisplayMode,
+    layoutMode: 'stage',
+    stageMode,
+    pinnedPaneId,
+    stagePaneIds: stagePaneOrder,
     splitRatio,
     appBarHeight: APPBAR_HEIGHT,
+    stageStripHeight: STAGE_STRIP_HEIGHT,
     paneToolbarHeight: PANE_TOOLBAR_HEIGHT,
     statusHeight: STATUS_HEIGHT,
     gap: VIEW_GAP,
@@ -1943,6 +2009,8 @@ function updateViewBounds() {
     columns: result.columns,
     rows: result.rows,
     splitRatio: result.ratio,
+    ...getStageState(),
+    panes: listPaneStates(),
   });
 }
 function createViews() {
@@ -2017,6 +2085,11 @@ function createWindow() {
     getPaneWebContents: getPane,
     getPaneProvider,
     listPanes: listPaneStates,
+    openPane: createAdditionalPane,
+    closePane: closeAdditionalPane,
+    focusPane: focusStagePane,
+    getStageState,
+    onAgentPaneActivity: notifyAgentPaneActivity,
     captureDir,
     instanceId: instance.id,
     agentProfile: instance.agentProfile,
@@ -2218,26 +2291,101 @@ function createAdditionalPane(input = {}) {
   if (paneRegistry.list().length >= MAX_PANES_PER_INSTANCE) {
     return { ok: false, error: 'pane_limit_reached', maxPanes: MAX_PANES_PER_INSTANCE };
   }
-  const provider = String(input.provider || 'chatgpt').trim().toLowerCase();
+  const hasUrl = typeof input.url === 'string' && input.url.trim().length > 0;
+  const provider = String(input.provider || (hasUrl ? 'web' : 'web')).trim().toLowerCase();
   if (!SUPPORTED_PROVIDERS.includes(provider)) return { ok: false, error: 'unsupported_provider' };
-  const profileId = String(input.profileId || `profile-${provider}-${randomUUID().slice(0, 8)}`)
-    .trim().toLowerCase();
+
+  const isolated = input.isolated === true;
+  let profileId = String(input.profileId || '').trim().toLowerCase();
+  if (!profileId) {
+    if (!isolated && (provider === 'web' || provider === 'gemini')) {
+      profileId = 'workspace-shared';
+    } else {
+      profileId = `profile-${provider}-${randomUUID().slice(0, 8)}`;
+    }
+  }
   if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(profileId)) {
     return { ok: false, error: 'invalid_profile_id' };
   }
+  const rawUrl = hasUrl ? normalizeNavigation(input.url) : null;
+  if (hasUrl && !rawUrl) {
+    return { ok: false, error: 'invalid_url' };
+  }
+  const url = normalizeRestoredUrl(rawUrl || input.url, paneDefaultUrl(provider));
   const id = 'pane-' + randomUUID().replaceAll('-', '').slice(0, 10);
-  const label = String(input.label || (provider === 'gemini' ? 'Gemini' : 'ChatGPT')).trim().slice(0, 80);
-  const url = normalizeRestoredUrl(input.url, paneDefaultUrl(provider));
+  const label = String(input.label || deriveLabelForPane(provider, url)).trim().slice(0, 80);
   try {
     createPaneView({ id, provider, profileId, label, url });
     viewState[id] = { url, title: label, loading: true, canGoBack: false, canGoForward: false };
+    syncStageOrder();
+    if (input.focus !== false) {
+      stagePaneOrder = [id, ...stagePaneOrder.filter(item => item !== id)];
+    }
+    if (input.fromAgent) {
+      agentActivePaneId = id;
+    }
     updateViewBounds();
     scheduleRuntimeStatePersist();
     emitBridgeEvent({ level: 'ok', message: `Painel criado: ${label} · ${id}` });
-    return { ok: true, pane: paneRegistry.describe(id), states: listPaneStates() };
+    return { ok: true, pane: paneRegistry.describe(id), stage: getStageState(), states: listPaneStates() };
   } catch (error) {
     return { ok: false, error: error.message || 'pane_create_failed' };
   }
+}
+
+function focusStagePane(input = {}) {
+  const requested = typeof input === 'string' ? input : (input?.pane ?? input?.paneId ?? '');
+  const id = paneRegistry.resolveId(requested);
+  if (!id) return { ok: false, error: 'pane_not_found' };
+  if (input?.stageMode) {
+    stageMode = normalizeStageMode(input.stageMode);
+  }
+  if (input?.pin === true) {
+    pinnedPaneId = id;
+  } else if (id !== pinnedPaneId) {
+    stagePaneOrder = [id, ...stagePaneOrder.filter(item => item !== id)];
+  }
+  if (input?.fromAgent) {
+    agentActivePaneId = id;
+  }
+  updateViewBounds();
+  scheduleRuntimeStatePersist();
+  return { ok: true, paneId: id, stage: getStageState(), states: listPaneStates() };
+}
+
+function pinStagePane(paneId) {
+  const id = paneRegistry.resolveId(paneId);
+  if (!id) return { ok: false, error: 'pane_not_found' };
+  const previousPinned = pinnedPaneId;
+  pinnedPaneId = id;
+  stagePaneOrder = [
+    ...(previousPinned && previousPinned !== id ? [previousPinned] : []),
+    ...stagePaneOrder.filter(item => item !== id && item !== previousPinned),
+  ];
+  updateViewBounds();
+  scheduleRuntimeStatePersist();
+  return { ok: true, pinnedPaneId, stage: getStageState(), states: listPaneStates() };
+}
+
+function setStageModeValue(mode) {
+  const normalized = normalizeStageMode(mode);
+  stageMode = normalized;
+  updateViewBounds();
+  scheduleRuntimeStatePersist();
+  return { ok: true, stageMode, stage: getStageState(), states: listPaneStates() };
+}
+
+function notifyAgentPaneActivity(paneId) {
+  const id = paneRegistry.resolveId(paneId);
+  if (!id) return;
+  agentActivePaneId = id;
+  if (id !== pinnedPaneId) {
+    const visible = getStageState().visibleStageIds;
+    if (!visible.includes(id)) {
+      stagePaneOrder = [id, ...stagePaneOrder.filter(item => item !== id)];
+    }
+  }
+  updateViewBounds();
 }
 
 function closeAdditionalPane(paneId) {
@@ -2250,10 +2398,13 @@ function closeAdditionalPane(paneId) {
   paneViews.delete(id);
   paneRegistry.unregister(id);
   delete viewState[id];
+  stagePaneOrder = stagePaneOrder.filter(item => item !== id);
+  if (pinnedPaneId === id) pinnedPaneId = 'chat';
+  if (agentActivePaneId === id) agentActivePaneId = null;
   updateViewBounds();
   scheduleRuntimeStatePersist();
   emitBridgeEvent({ level: 'info', message: `Painel fechado: ${id}` });
-  return { ok: true, paneId: id, states: listPaneStates() };
+  return { ok: true, paneId: id, stage: getStageState(), states: listPaneStates() };
 }
 
 async function captureWorkspace() {
@@ -2378,11 +2529,14 @@ handleTrusted('browser:get-states', () => ({
   chat: chatView ? safeState('chat', chatView.webContents) : viewState.chat,
   workspace: workspaceView ? safeState('workspace', workspaceView.webContents) : viewState.workspace,
   splitRatio,
-  maxPanes: MAX_PANES_PER_INSTANCE,
+  ...getStageState(),
 }));
 
 handleTrusted('pane:create', (_event, input) => createAdditionalPane(input ?? {}));
 handleTrusted('pane:close', (_event, paneId) => closeAdditionalPane(paneId));
+handleTrusted('pane:focus', (_event, paneId) => focusStagePane(paneId));
+handleTrusted('pane:pin', (_event, paneId) => pinStagePane(paneId));
+handleTrusted('layout:set-stage-mode', (_event, mode) => setStageModeValue(mode));
 handleTrusted('workspace:capture', async () => captureWorkspace());
 
 handleTrusted('bridge:toggle', async () => {
@@ -2421,6 +2575,13 @@ app.whenReady().then(() => {
   restoredRuntimeState = loadRuntimeState();
   const savedSplit = Number(restoredRuntimeState?.splitRatio);
   if (Number.isFinite(savedSplit)) splitRatio = Math.min(0.72, Math.max(0.28, savedSplit));
+  if (restoredRuntimeState?.stageMode) stageMode = normalizeStageMode(restoredRuntimeState.stageMode);
+  if (typeof restoredRuntimeState?.pinnedPaneId === 'string' && restoredRuntimeState.pinnedPaneId) {
+    pinnedPaneId = restoredRuntimeState.pinnedPaneId;
+  }
+  if (Array.isArray(restoredRuntimeState?.stagePaneOrder)) {
+    stagePaneOrder = restoredRuntimeState.stagePaneOrder.filter(id => typeof id === 'string');
+  }
   createWindow();
 });
 

@@ -6,6 +6,20 @@ const finiteNumber = (value, name, { min = 0 } = {}) => {
   return number;
 };
 
+export const STAGE_MODES = Object.freeze(['1x', '2x', '2x2']);
+
+export function normalizeStageMode(value = '1x') {
+  const mode = String(value || '1x').trim().toLowerCase();
+  return STAGE_MODES.includes(mode) ? mode : '1x';
+}
+
+export function stageSlotCapacity(stageMode = '1x') {
+  const mode = normalizeStageMode(stageMode);
+  if (mode === '2x2') return 4;
+  if (mode === '2x') return 2;
+  return 1;
+}
+
 export function normalizePaneSplitRatio(value = 0.5) {
   const requestedRatio = Number(value);
   return Math.min(0.72, Math.max(0.28,
@@ -68,4 +82,126 @@ export function calculatePaneViewLayout({
   });
 
   return { columns, rows, ratio, columnWidths, bounds };
+}
+
+/**
+ * Computes native WebContentsView bounds for the "Side Panel + Dynamic Stage"
+ * architecture: one pinned chat pane on the left, and a dynamic stage on the
+ * right with a tab strip + 1x / 2x / 2x2 visible slots. Off-stage panes receive
+ * zero bounds so their WebContents stay alive without overlapping visible panes.
+ */
+export function calculateStageViewLayout({
+  width,
+  height,
+  pinnedPaneId = null,
+  stagePaneIds = [],
+  stageMode = '1x',
+  splitRatio = 0.36,
+  appBarHeight = 48,
+  stageStripHeight = 36,
+  paneToolbarHeight = 64,
+  statusHeight = 28,
+  gap = 8,
+} = {}) {
+  const viewWidth = finiteNumber(width, 'width', { min: 1 });
+  const viewHeight = finiteNumber(height, 'height', { min: 1 });
+  const appBar = finiteNumber(appBarHeight, 'app_bar_height');
+  const strip = finiteNumber(stageStripHeight, 'stage_strip_height');
+  const toolbar = finiteNumber(paneToolbarHeight, 'pane_toolbar_height');
+  const status = finiteNumber(statusHeight, 'status_height');
+  const gutter = finiteNumber(gap, 'gap');
+
+  const ratio = normalizePaneSplitRatio(splitRatio);
+  const mode = normalizeStageMode(stageMode);
+  const slotCapacity = stageSlotCapacity(mode);
+  const stageIds = Array.isArray(stagePaneIds) ? stagePaneIds.filter(Boolean) : [];
+  const hasPinned = Boolean(pinnedPaneId);
+  const hasStage = stageIds.length > 0;
+
+  const totalHeight = Math.max(120, viewHeight - appBar - status);
+  const boundsById = Object.create(null);
+
+  if (!hasPinned && !hasStage) {
+    return {
+      layoutMode: 'stage',
+      stageMode: mode,
+      ratio,
+      pinnedPaneId: null,
+      visibleStageIds: [],
+      hiddenStageIds: [],
+      sideWidth: 0,
+      stageWidth: viewWidth,
+      stageColumns: 1,
+      stageRows: 1,
+      boundsById,
+    };
+  }
+
+  let sideWidth = 0;
+  let stageX = 0;
+  let stageWidth = viewWidth;
+
+  if (hasPinned && hasStage) {
+    const available = Math.max(2, Math.floor(viewWidth - gutter));
+    sideWidth = Math.min(available - 1, Math.max(1, Math.floor(available * ratio)));
+    stageWidth = available - sideWidth;
+    stageX = sideWidth + gutter;
+  } else if (hasPinned) {
+    sideWidth = Math.floor(viewWidth);
+    stageWidth = 0;
+  }
+
+  if (hasPinned) {
+    boundsById[pinnedPaneId] = {
+      x: 0,
+      y: Math.round(appBar + toolbar),
+      width: Math.max(1, sideWidth),
+      height: Math.max(80, Math.floor(totalHeight - toolbar)),
+    };
+  }
+
+  const visibleStageIds = stageIds.slice(0, slotCapacity);
+  const hiddenStageIds = stageIds.slice(slotCapacity);
+
+  const visibleCount = visibleStageIds.length;
+  const stageColumns = visibleCount <= 1 ? 1 : 2;
+  const stageRows = visibleCount <= 2 ? 1 : 2;
+  const stageTop = appBar + strip;
+  const stageContentHeight = Math.max(120, totalHeight - strip);
+  const innerWidth = Math.max(stageColumns, Math.floor(stageWidth - gutter * (stageColumns - 1)));
+  const colWidth = Math.max(1, Math.floor(innerWidth / stageColumns));
+  const lastColWidth = Math.max(1, innerWidth - colWidth * (stageColumns - 1));
+  const rowHeight = Math.max(1, (stageContentHeight - gutter * (stageRows - 1)) / stageRows);
+
+  visibleStageIds.forEach((paneId, index) => {
+    const col = index % stageColumns;
+    const row = Math.floor(index / stageColumns);
+    const x = Math.round(stageX + col * (colWidth + gutter));
+    const y = Math.round(stageTop + row * (rowHeight + gutter) + toolbar);
+    const cellW = col === stageColumns - 1 ? lastColWidth : colWidth;
+    boundsById[paneId] = {
+      x,
+      y,
+      width: Math.max(1, cellW),
+      height: Math.max(80, Math.floor(rowHeight - toolbar)),
+    };
+  });
+
+  for (const hiddenId of hiddenStageIds) {
+    boundsById[hiddenId] = { x: 0, y: Math.round(appBar), width: 0, height: 0 };
+  }
+
+  return {
+    layoutMode: 'stage',
+    stageMode: mode,
+    ratio,
+    pinnedPaneId: hasPinned ? pinnedPaneId : null,
+    visibleStageIds,
+    hiddenStageIds,
+    sideWidth,
+    stageWidth,
+    stageColumns,
+    stageRows,
+    boundsById,
+  };
 }

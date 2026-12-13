@@ -235,6 +235,11 @@ export class LocalAgentBridge {
     getPaneWebContents = null,
     getPaneProvider = null,
     listPanes = null,
+    openPane = null,
+    closePane = null,
+    focusPane = null,
+    getStageState = null,
+    onAgentPaneActivity = null,
     captureDir,
     instanceId = 'principal',
     agentProfile = null,
@@ -265,6 +270,11 @@ export class LocalAgentBridge {
       : (pane) => pane === 'workspace' ? this.getWorkspaceWebContents?.() : null;
     this.getPaneProvider = typeof getPaneProvider === 'function' ? getPaneProvider : null;
     this.listPanes = typeof listPanes === 'function' ? listPanes : null;
+    this.openPane = typeof openPane === 'function' ? openPane : null;
+    this.closePane = typeof closePane === 'function' ? closePane : null;
+    this.focusPane = typeof focusPane === 'function' ? focusPane : null;
+    this.getStageState = typeof getStageState === 'function' ? getStageState : null;
+    this.onAgentPaneActivity = typeof onAgentPaneActivity === 'function' ? onAgentPaneActivity : null;
     this.captureDir = captureDir;
     this.instanceId = instanceId;
     this.agentProfile = agentProfile;
@@ -1394,6 +1404,12 @@ export class LocalAgentBridge {
         return json(res, 200, { ok: true, discovery });
       }
 
+      if (req.method === 'GET' && requestUrl.pathname === '/v1/panes') {
+        const panes = typeof this.listPanes === 'function' ? this.listPanes() : [];
+        const stage = typeof this.getStageState === 'function' ? this.getStageState() : {};
+        return json(res, 200, { ok: true, instanceId: this.instanceId, ...stage, panes });
+      }
+
       if (req.method === 'POST') {
         if (this.paused) return json(res, 423, { ok: false, error: 'automation_paused' });
 
@@ -1404,6 +1420,54 @@ export class LocalAgentBridge {
 
         if (!releaseMutation) return;
         if (this.paused) return json(res, 423, { ok: false, error: 'automation_paused' });
+      }
+
+      if (req.method === 'POST' && requestUrl.pathname === '/v1/panes/open') {
+        if (typeof this.openPane !== 'function') {
+          return json(res, 503, { ok: false, error: 'pane_management_unavailable' });
+        }
+        const body = await readJson(req);
+        const result = await this.openPane({ ...(body ?? {}), fromAgent: true });
+        if (result?.ok && result?.pane?.id && typeof this.onAgentPaneActivity === 'function') {
+          this.onAgentPaneActivity(result.pane.id);
+        }
+        const status = result?.ok
+          ? 201
+          : result?.error === 'pane_limit_reached'
+            ? 409
+            : 400;
+        return json(res, status, result ?? { ok: false, error: 'pane_open_failed' });
+      }
+
+      if (req.method === 'POST' && requestUrl.pathname === '/v1/panes/focus') {
+        if (typeof this.focusPane !== 'function') {
+          return json(res, 503, { ok: false, error: 'pane_management_unavailable' });
+        }
+        const body = await readJson(req);
+        const result = await this.focusPane({ ...(body ?? {}), fromAgent: true });
+        const status = result?.ok
+          ? 200
+          : result?.error === 'pane_not_found'
+            ? 404
+            : 400;
+        return json(res, status, result ?? { ok: false, error: 'pane_focus_failed' });
+      }
+
+      if (req.method === 'POST' && requestUrl.pathname === '/v1/panes/close') {
+        if (typeof this.closePane !== 'function') {
+          return json(res, 503, { ok: false, error: 'pane_management_unavailable' });
+        }
+        const body = await readJson(req);
+        const targetId = body?.pane ?? body?.paneId ?? '';
+        const result = await this.closePane(targetId);
+        const status = result?.ok
+          ? 200
+          : result?.error === 'pane_not_found'
+            ? 404
+            : result?.error === 'core_pane_cannot_be_closed'
+              ? 409
+              : 400;
+        return json(res, status, result ?? { ok: false, error: 'pane_close_failed' });
       }
 
       if (req.method === 'GET' && requestUrl.pathname === '/v1/agent-sessions') {
@@ -1659,6 +1723,9 @@ export class LocalAgentBridge {
         });
       }
       const { pane, wc } = target;
+      if (req.method === 'POST' && typeof this.onAgentPaneActivity === 'function') {
+        try { this.onAgentPaneActivity(pane); } catch {}
+      }
 
       const recoveryGuardedPaneMutationRoutes = new Set([
         '/v1/navigate',

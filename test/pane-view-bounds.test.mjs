@@ -185,3 +185,28 @@ test('destroyed windows are ignored before accessing native dimensions', () => {
   assert.equal(harness.sizeReads, 0);
   assert.equal(harness.calls.size, 0);
 });
+
+test('stage layout mode hides off-stage views with 0x0 bounds while sizing pinned + visible stage panes', () => {
+  const harness = makeHarness({
+    size: [1400, 900],
+    panes: ['chat', 'workspace', 'web-1', 'web-2'],
+  });
+  const result = applyPaneViewBounds({
+    window: harness.window,
+    panes: harness.panes,
+    paneViews: harness.views,
+    layoutMode: 'stage',
+    stageMode: '2x',
+    pinnedPaneId: 'chat',
+    stagePaneIds: ['web-2', 'web-1', 'workspace'],
+    splitRatio: 0.36,
+  });
+  assert.equal(result.status, 'applied');
+  assert.equal(result.pinnedPaneId, 'chat');
+  assert.deepEqual(result.visibleStageIds, ['web-2', 'web-1']);
+  assert.ok(harness.views.get('chat').bounds.width > 0);
+  assert.ok(harness.views.get('web-2').bounds.width > 0);
+  assert.ok(harness.views.get('web-1').bounds.width > 0);
+  assert.equal(harness.views.get('workspace').bounds.width, 0);
+  assert.equal(harness.views.get('workspace').bounds.height, 0);
+});

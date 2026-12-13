@@ -1,5 +1,8 @@
 const api = window.cockpit;
 
+const cockpitWorkspace = document.getElementById('cockpitWorkspace');
+const sidePaneHost = document.getElementById('sidePaneHost');
+const stageTabs = document.getElementById('stageTabs');
 const paneGrid = document.getElementById('paneGrid');
 const paneCountLabel = document.getElementById('paneCountLabel');
 const addChatButton = document.getElementById('addChatButton');
@@ -14,7 +17,13 @@ const toast = document.getElementById('toast');
 const controlCenter = document.getElementById('controlCenter');
 const controlCenterButton = document.getElementById('controlCenterButton');
 
-let ratio = 0.5;
+let ratio = 0.36;
+let maxPanes = 16;
+let stageMode = '1x';
+let pinnedPaneId = 'chat';
+let stagePaneOrder = [];
+let visibleStageIds = [];
+let agentActivePaneId = null;
 let paneList = [];
 let toastTimer = null;
 let refreshTimer = null;
@@ -90,22 +99,27 @@ function renderStatusRows(targetId, rows) {
   }));
 }
 
-function applyPaneGridLayout(count = paneList.length) {
-  const columns = count <= 1 ? 1 : 2;
-  const rows = Math.max(1, Math.ceil(count / columns));
-  if (columns === 1) {
-    paneGrid.style.gridTemplateColumns = 'minmax(0, 1fr)';
-  } else {
+function applyPaneGridLayout(visibleCount = visibleStageIds.length) {
+  const hasPinned = Boolean(pinnedPaneId && paneList.some(p => p.id === pinnedPaneId));
+  const hasStage = paneList.some(p => p.id !== pinnedPaneId);
+  if (hasPinned && hasStage) {
     const first = Number(ratio.toFixed(4));
     const second = Number((1 - ratio).toFixed(4));
-    paneGrid.style.gridTemplateColumns =
-      'minmax(0, ' + first + 'fr) minmax(0, ' + second + 'fr)';
+    cockpitWorkspace.style.gridTemplateColumns = `minmax(0, ${first}fr) minmax(0, ${second}fr)`;
+  } else {
+    cockpitWorkspace.style.gridTemplateColumns = 'minmax(0, 1fr)';
   }
-  paneGrid.style.gridTemplateRows = 'repeat(' + rows + ', minmax(0, 1fr))';
+  const cols = visibleCount <= 1 ? 1 : 2;
+  const rows = visibleCount <= 2 ? 1 : 2;
+  paneGrid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+  paneGrid.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+  document.querySelectorAll('[data-stage-mode]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.stageMode === stageMode);
+  });
 }
 
 function setRatio(next, notify = true) {
-  ratio = Math.min(0.72, Math.max(0.28, Number(next) || 0.5));
+  ratio = Math.min(0.72, Math.max(0.28, Number(next) || 0.36));
   applyPaneGridLayout();
   if (notify) api.layout.setSplit(ratio);
 }
@@ -120,78 +134,153 @@ function selectPresetForRatio(value) {
   selectPreset(preset);
 }
 
-function renderPaneGrid(panes) {
-  paneList = Array.isArray(panes) ? panes : [];
-  const count = paneList.length;
-  applyPaneGridLayout(count);
-  paneCountLabel.textContent = `${count} / 4 chats`;
-  addChatButton.disabled = count >= 4;
-  addChatButton.title = count >= 4 ? 'Limite de quatro painéis nesta versão' : 'Adicionar uma conversa';
-  addChatProfile.replaceChildren(new Option('Nova sessão isolada', 'new'));
-  const provider = addChatProvider.value || 'chatgpt';
-  for (const pane of paneList.filter(item => item.provider === provider)) {
-    addChatProfile.add(new Option(`Compartilhar perfil de ${pane.label || pane.id}`, pane.profileId));
+function providerMeta(provider) {
+  if (provider === 'gemini') return { letter: 'G', engine: 'Google Gemini', badgeClass: 'agent', defaultUrl: 'https://gemini.google.com/app' };
+  if (provider === 'web') return { letter: 'W', engine: 'Web · Workspace', badgeClass: 'web', defaultUrl: 'https://www.google.com/' };
+  return { letter: 'C', engine: 'OpenAI ChatGPT', badgeClass: 'human', defaultUrl: 'https://chatgpt.com/' };
+}
+
+function buildPaneShell(pane, isPinned) {
+  const info = providerMeta(pane.provider);
+  const shell = element('article', 'pane-shell');
+  shell.dataset.paneShell = pane.id;
+  shell.dataset.provider = pane.provider;
+  shell.dataset.profileId = pane.profileId;
+  if (agentActivePaneId === pane.id) shell.classList.add('agent-active');
+
+  const toolbar = element('div', 'pane-toolbar');
+  const meta = element('div', 'pane-meta');
+  const badge = element('span', `owner-badge ${info.badgeClass}`, info.letter);
+  const label = element('span', 'pane-name', pane.label || info.engine);
+  label.dataset.paneTitle = pane.id;
+  const engine = element('span', 'engine', isPinned ? 'Painel fixo' : info.engine);
+  meta.append(badge, label, engine);
+  if (agentActivePaneId === pane.id) {
+    meta.append(element('span', 'agent-live-pill', 'AGENTE'));
+  }
+  const loading = element('span', 'loading-label idle', pane.loading ? 'carregando…' : 'pronto');
+  loading.dataset.loadingFor = pane.id;
+  meta.append(loading);
+
+  const pinBtn = element('button', `pane-pin ${isPinned ? 'pinned' : ''}`, '📌');
+  pinBtn.type = 'button';
+  pinBtn.title = isPinned ? 'Painel fixado na lateral esquerda' : 'Fixar este painel na lateral esquerda';
+  pinBtn.dataset.pinPane = pane.id;
+  meta.append(pinBtn);
+
+  if (!['chat', 'workspace'].includes(pane.id)) {
+    const close = element('button', 'pane-close', '×');
+    close.type = 'button';
+    close.title = 'Fechar este painel';
+    close.dataset.closePane = pane.id;
+    meta.append(close);
   }
 
-  const shells = paneList.map(pane => {
-    const shell = element('article', 'pane-shell');
-    shell.dataset.paneShell = pane.id;
-    shell.dataset.provider = pane.provider;
-    shell.dataset.profileId = pane.profileId;
-    const toolbar = element('div', 'pane-toolbar');
-    const meta = element('div', 'pane-meta');
-    const badge = element('span', `owner-badge ${pane.id === 'chat' ? 'human' : 'agent'}`, pane.provider === 'gemini' ? 'G' : 'C');
-    const label = element('span', 'pane-name', pane.label || (pane.provider === 'gemini' ? 'Gemini' : 'ChatGPT'));
-    label.dataset.paneTitle = pane.id;
-    const engine = element('span', 'engine', pane.provider === 'gemini' ? 'Google Gemini' : 'OpenAI ChatGPT');
-    const loading = element('span', 'loading-label idle', pane.loading ? 'carregando…' : 'pronto');
-    loading.dataset.loadingFor = pane.id;
-    meta.append(badge, label, engine, loading);
-    if (!['chat', 'workspace'].includes(pane.id)) {
-      const close = element('button', 'pane-close', '×');
-      close.type = 'button';
-      close.title = 'Fechar este chat';
-      close.dataset.closePane = pane.id;
-      meta.append(close);
+  const nav = element('div', 'nav-row');
+  const addNav = (action, text, title) => {
+    const button = element('button', `nav ${action === 'home' ? 'home' : ''}`, text);
+    button.type = 'button'; button.title = title;
+    button.dataset.pane = pane.id; button.dataset.action = action;
+    nav.append(button);
+  };
+  addNav('back', '←', 'Voltar');
+  addNav('forward', '→', 'Avançar');
+  addNav('reload', '↻', 'Recarregar');
+  addNav('home', '⌂', 'Página inicial');
+  const address = element('input', 'pane-address');
+  address.type = 'text'; address.autocomplete = 'off'; address.spellcheck = false;
+  address.value = pane.url || info.defaultUrl;
+  address.setAttribute('aria-label', `Endereço ou pesquisa do painel ${pane.label || pane.id}`);
+  address.dataset.addressFor = pane.id;
+  nav.append(address);
+  const go = element('button', 'go', 'IR');
+  go.type = 'button'; go.title = 'Abrir endereço ou pesquisa'; go.dataset.goFor = pane.id;
+  nav.append(go);
+  addNav('devtools', '</>', 'DevTools');
+  const external = element('button', 'nav', '↗');
+  external.type = 'button'; external.title = 'Abrir no navegador padrão'; external.dataset.external = pane.id;
+  nav.append(external);
+  toolbar.append(meta, nav);
+  const empty = element('div', 'pane-empty', pane.loading ? 'Carregando…' : 'Sessão persistente pronta');
+  shell.append(toolbar, empty);
+  return shell;
+}
+
+function renderPaneGrid(panes, stageMeta = null) {
+  paneList = Array.isArray(panes) ? panes : [];
+  if (stageMeta) {
+    if (Number.isInteger(stageMeta.maxPanes)) maxPanes = stageMeta.maxPanes;
+    if (stageMeta.stageMode) stageMode = stageMeta.stageMode;
+    if ('pinnedPaneId' in stageMeta) pinnedPaneId = stageMeta.pinnedPaneId;
+    if (Array.isArray(stageMeta.stagePaneOrder)) stagePaneOrder = stageMeta.stagePaneOrder;
+    if (Array.isArray(stageMeta.visibleStageIds)) visibleStageIds = stageMeta.visibleStageIds;
+    if ('agentActivePaneId' in stageMeta) agentActivePaneId = stageMeta.agentActivePaneId;
+  }
+
+  const paneMap = new Map(paneList.map(p => [p.id, p]));
+  if (!pinnedPaneId || !paneMap.has(pinnedPaneId)) {
+    pinnedPaneId = paneMap.has('chat') ? 'chat' : (paneList[0]?.id ?? null);
+  }
+  const orderedStage = [
+    ...stagePaneOrder.filter(id => id !== pinnedPaneId && paneMap.has(id)),
+    ...paneList.map(p => p.id).filter(id => id !== pinnedPaneId && !stagePaneOrder.includes(id)),
+  ];
+  const slotLimit = stageMode === '2x2' ? 4 : stageMode === '2x' ? 2 : 1;
+  visibleStageIds = orderedStage.slice(0, slotLimit);
+
+  const count = paneList.length;
+  paneCountLabel.textContent = `${count} / ${maxPanes} painéis`;
+  addChatButton.disabled = count >= maxPanes;
+  addChatButton.title = count >= maxPanes ? `Limite de ${maxPanes} painéis atingido` : 'Abrir novo painel no palco';
+
+  const selectedProvider = addChatProvider.value || 'web';
+  addChatProfile.replaceChildren();
+  if (selectedProvider === 'web' || selectedProvider === 'gemini') {
+    addChatProfile.add(new Option('Logins salvos (Workspace)', 'workspace-shared'));
+  }
+  addChatProfile.add(new Option('Nova sessão isolada', 'new'));
+  for (const pane of paneList.filter(item => item.provider === selectedProvider && item.profileId !== 'workspace-shared')) {
+    addChatProfile.add(new Option(`Perfil de ${pane.label || pane.id}`, pane.profileId));
+  }
+
+  const pinnedPane = pinnedPaneId ? paneMap.get(pinnedPaneId) : null;
+  sidePaneHost.replaceChildren(...(pinnedPane ? [buildPaneShell(pinnedPane, true)] : []));
+
+  const tabNodes = orderedStage.map(id => {
+    const pane = paneMap.get(id);
+    const isVisible = visibleStageIds.includes(id);
+    const isAgent = agentActivePaneId === id;
+    const tab = element('div', `stage-tab ${isVisible ? 'visible' : ''} ${isAgent ? 'agent-active' : ''}`);
+    tab.dataset.focusPane = id;
+    tab.title = `${pane.label || id}${pane.url ? ' · ' + pane.url : ''}`;
+    const dot = element('span', `dot ${isAgent ? 'ok' : isVisible ? 'warn' : ''}`);
+    const lbl = element('span', 'stage-tab-label', pane.label || id);
+    tab.append(dot, lbl);
+    if (!['chat', 'workspace'].includes(id)) {
+      const closeBtn = element('button', 'stage-tab-close', '×');
+      closeBtn.type = 'button';
+      closeBtn.title = 'Fechar painel';
+      closeBtn.dataset.closePane = id;
+      tab.append(closeBtn);
     }
-    const nav = element('div', 'nav-row');
-    const addNav = (action, text, title) => {
-      const button = element('button', `nav ${action === 'home' ? 'home' : ''}`, text);
-      button.type = 'button'; button.title = title;
-      button.dataset.pane = pane.id; button.dataset.action = action;
-      nav.append(button);
-    };
-    addNav('back', '←', 'Voltar');
-    addNav('forward', '→', 'Avançar');
-    addNav('reload', '↻', 'Recarregar');
-    addNav('home', '⌂', 'Página inicial do provedor');
-    const address = element('input', 'pane-address');
-    address.type = 'text'; address.autocomplete = 'off'; address.spellcheck = false;
-    address.value = pane.url || (pane.provider === 'gemini' ? 'https://gemini.google.com/app' : 'https://chatgpt.com/');
-    address.setAttribute('aria-label', `Endereço ou pesquisa do chat ${pane.label || pane.id}`);
-    address.dataset.addressFor = pane.id;
-    nav.append(address);
-    const go = element('button', 'go', 'IR');
-    go.type = 'button'; go.title = 'Abrir endereço ou pesquisa'; go.dataset.goFor = pane.id;
-    nav.append(go);
-    addNav('devtools', '</>', 'DevTools');
-    const external = element('button', 'nav', '↗');
-    external.type = 'button'; external.title = 'Abrir no navegador padrão'; external.dataset.external = pane.id;
-    nav.append(external);
-    toolbar.append(meta, nav);
-    const empty = element('div', 'pane-empty', pane.loading ? 'Conectando ao provedor…' : 'Sessão de navegador isolada');
-    shell.append(toolbar, empty);
-    return shell;
+    return tab;
   });
-  paneGrid.replaceChildren(...shells);
-  workspaceStatus.textContent = `${count} painéis ativos`;
-  chatStatus.textContent = `${count} chats · ${paneList.filter(item => item.provider === 'chatgpt').length} ChatGPT · ${paneList.filter(item => item.provider === 'gemini').length} Gemini`;
+  stageTabs.replaceChildren(...tabNodes);
+
+  const stageShells = visibleStageIds.map(id => buildPaneShell(paneMap.get(id), false));
+  paneGrid.replaceChildren(...stageShells);
+  applyPaneGridLayout(stageShells.length);
+
+  workspaceStatus.textContent = `${count} painéis (${visibleStageIds.length} no palco · ${stageMode})`;
+  const webCount = paneList.filter(item => item.provider === 'web').length;
+  const chatCount = count - webCount;
+  chatStatus.textContent = `${chatCount} chats · ${webCount} web · fixo: ${pinnedPane?.label || 'nenhum'}`;
   for (const pane of paneList) if (states[pane.id]) renderState(pane.id, states[pane.id], false);
 }
 
 function renderState(pane, state, refresh = true) {
   states[pane] = state;
-  const shell = [...paneGrid.querySelectorAll('[data-pane-shell]')].find(item => item.dataset.paneShell === pane);
+  const shell = [...cockpitWorkspace.querySelectorAll('[data-pane-shell]')].find(item => item.dataset.paneShell === pane);
   if (shell) {
     const loading = shell.querySelector(`[data-loading-for="${pane}"]`);
     if (loading) {
@@ -461,7 +550,7 @@ function switchControlPage(name) {
 async function openControlCenter(page = 'overview') {
   controlOpen = true;
   controlCenter.classList.remove('hidden');
-  paneGrid.classList.add('hidden');
+  cockpitWorkspace.classList.add('hidden');
   document.body.classList.add('control-mode');
   controlCenterButton.setAttribute('aria-expanded', 'true');
   controlCenterButton.classList.add('selected');
@@ -474,7 +563,7 @@ async function openControlCenter(page = 'overview') {
 async function closeControlCenter() {
   controlOpen = false;
   controlCenter.classList.add('hidden');
-  paneGrid.classList.remove('hidden');
+  cockpitWorkspace.classList.remove('hidden');
   document.body.classList.remove('control-mode');
   controlCenterButton.setAttribute('aria-expanded', 'false');
   controlCenterButton.classList.remove('selected');
@@ -534,7 +623,7 @@ async function saveSettingsForm(event) {
 }
 
 async function navigatePane(paneId) {
-  const address = paneGrid.querySelector(`[data-address-for="${paneId}"]`);
+  const address = cockpitWorkspace.querySelector(`[data-address-for="${paneId}"]`);
   const value = String(address?.value || '').trim();
   if (!value) return;
   const result = await api.browser.navigate(paneId, value);
@@ -542,32 +631,52 @@ async function navigatePane(paneId) {
 }
 
 async function addPaneFromToolbar() {
-  if (paneList.length >= 4) return setToast('Limite de quatro chats atingido.', 'error');
-  const provider = addChatProvider.value || 'chatgpt';
+  if (paneList.length >= maxPanes) return setToast(`Limite de ${maxPanes} painéis atingido.`, 'error');
+  const provider = addChatProvider.value || 'web';
   const selectedProfile = addChatProfile.value;
-  const matchingPane = paneList.find(pane => pane.profileId === selectedProfile && pane.provider === provider);
-  const result = await api.browser.createPane({
-    provider,
-    ...(matchingPane ? { profileId: matchingPane.profileId } : {}),
-    label: provider === 'gemini' ? 'Gemini' : 'ChatGPT',
-  });
-  if (!result?.ok) return setToast(`Não foi possível criar o chat: ${result?.error || 'falha desconhecida'}`, 'error');
-  renderPaneGrid(result.states || []);
+  const isolated = selectedProfile === 'new';
+  const payload = { provider, isolated };
+  if (!isolated && selectedProfile && selectedProfile !== 'new') {
+    payload.profileId = selectedProfile;
+  }
+  const result = await api.browser.createPane(payload);
+  if (!result?.ok) return setToast(`Não foi possível criar o painel: ${result?.error || 'falha desconhecida'}`, 'error');
+  renderPaneGrid(result.states || [], result.stage || null);
   for (const pane of result.states || []) if (pane.available) renderState(pane.id, pane, false);
-  setToast(`Novo chat ${result.pane?.id || ''} criado.`, 'ok');
+  setToast(`Novo painel ${result.pane?.label || result.pane?.id || ''} criado.`, 'ok');
 }
 
 addChatButton.addEventListener('click', addPaneFromToolbar);
 addChatProvider.addEventListener('change', () => renderPaneGrid(paneList));
 
-paneGrid.addEventListener('click', async event => {
+document.querySelectorAll('[data-stage-mode]').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const result = await api.layout.setStageMode(btn.dataset.stageMode);
+    if (result?.ok) renderPaneGrid(result.states || paneList, result.stage || null);
+  });
+});
+
+cockpitWorkspace.addEventListener('click', async event => {
   const closeButton = event.target.closest('[data-close-pane]');
   if (closeButton) {
+    event.stopPropagation();
     const result = await api.browser.closePane(closeButton.dataset.closePane);
-    if (!result?.ok) return setToast(result?.error || 'Não foi possível fechar o chat.', 'error');
+    if (!result?.ok) return setToast(result?.error || 'Não foi possível fechar o painel.', 'error');
     delete states[result.paneId];
-    renderPaneGrid(result.states || []);
-    setToast('Chat fechado; perfil persistente preservado.', 'ok');
+    renderPaneGrid(result.states || [], result.stage || null);
+    setToast('Painel fechado; logins persistentes preservados.', 'ok');
+    return;
+  }
+  const pinButton = event.target.closest('[data-pin-pane]');
+  if (pinButton) {
+    const result = await api.browser.pinPane(pinButton.dataset.pinPane);
+    if (result?.ok) renderPaneGrid(result.states || paneList, result.stage || null);
+    return;
+  }
+  const focusTab = event.target.closest('[data-focus-pane]');
+  if (focusTab) {
+    const result = await api.browser.focusPane(focusTab.dataset.focusPane);
+    if (result?.ok) renderPaneGrid(result.states || paneList, result.stage || null);
     return;
   }
   const goButton = event.target.closest('[data-go-for]');
@@ -585,7 +694,7 @@ paneGrid.addEventListener('click', async event => {
   }
 });
 
-paneGrid.addEventListener('keydown', event => {
+cockpitWorkspace.addEventListener('keydown', event => {
   const address = event.target.closest('[data-address-for]');
   if (address && event.key === 'Enter') navigatePane(address.dataset.addressFor);
 });
@@ -608,10 +717,11 @@ copyTokenButton.addEventListener('click', async () => {
 
 api.browser.onState(payload => {
   if (payload.pane === 'layout') {
-    if (Number.isFinite(payload.splitRatio)) setRatio(payload.splitRatio, false);
-    if (Number.isInteger(payload.paneCount)) {
-      paneCountLabel.textContent = payload.paneCount + ' / 4 chats';
-      applyPaneGridLayout(payload.paneCount);
+    if (Number.isFinite(payload.splitRatio)) ratio = Math.min(0.72, Math.max(0.28, payload.splitRatio));
+    if (Array.isArray(payload.panes)) {
+      renderPaneGrid(payload.panes, payload);
+    } else {
+      applyPaneGridLayout();
     }
     return;
   }
@@ -699,14 +809,14 @@ window.addEventListener('keydown', event => {
 
 (async () => {
   const initial = await api.browser.getStates();
-  setRatio(initial.splitRatio ?? 0.5, false);
+  ratio = Math.min(0.72, Math.max(0.28, Number(initial.splitRatio) || 0.36));
   const panes = Array.isArray(initial.panes) && initial.panes.length
     ? initial.panes
     : [
       { id: 'chat', pane: 'chat', provider: 'chatgpt', profileId: 'chat-main', label: 'ChatGPT · principal', ...initial.chat },
       { id: 'workspace', pane: 'workspace', provider: 'gemini', profileId: 'gemini-main', label: 'Gemini · workspace', ...initial.workspace },
     ];
-  renderPaneGrid(panes);
+  renderPaneGrid(panes, initial);
   for (const pane of panes) renderState(pane.id || pane.pane, pane, false);
   const metadata = await api.settings.get();
   if (metadata?.ok) {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculatePaneViewLayout } from '../src/main/pane-layout.mjs';
+import { calculatePaneViewLayout, calculateStageViewLayout } from '../src/main/pane-layout.mjs';
 
 test('two panes use the configured 65/35 split and fill the available width', () => {
   const layout = calculatePaneViewLayout({
@@ -90,4 +90,36 @@ test('zero registered panes produce no view bounds', () => {
   assert.deepEqual(layout.bounds, []);
   assert.equal(layout.columns, 1);
   assert.equal(layout.rows, 1);
+});
+
+test('stage layout keeps pinned side panel fixed and places 1x, 2x, 2x2 panes on the right stage', () => {
+  const stagePaneIds = ['web-2', 'web-1', 'workspace', 'web-3', 'web-4'];
+  const l1 = calculateStageViewLayout({
+    width: 1400, height: 900, pinnedPaneId: 'chat', stageMode: '1x',
+    stagePaneIds,
+  });
+  assert.equal(l1.pinnedPaneId, 'chat');
+  assert.deepEqual(l1.visibleStageIds, ['web-2']);
+  assert.equal(l1.boundsById.chat.x, 0);
+  assert.ok(l1.boundsById['web-2'].width > 0);
+  assert.equal(l1.boundsById['web-1'].width, 0);
+  assert.equal(l1.boundsById.workspace.width, 0);
+
+  const l2 = calculateStageViewLayout({
+    width: 1400, height: 900, pinnedPaneId: 'chat', stageMode: '2x',
+    stagePaneIds,
+  });
+  assert.deepEqual(l2.visibleStageIds, ['web-2', 'web-1']);
+  assert.ok(l2.boundsById['web-2'].width > 0);
+  assert.ok(l2.boundsById['web-1'].width > 0);
+  assert.equal(l2.boundsById['web-1'].x + l2.boundsById['web-1'].width, 1400);
+  assert.equal(l2.boundsById.workspace.width, 0);
+
+  const l4 = calculateStageViewLayout({
+    width: 1400, height: 900, pinnedPaneId: 'chat', stageMode: '2x2',
+    stagePaneIds,
+  });
+  assert.deepEqual(l4.visibleStageIds, ['web-2', 'web-1', 'workspace', 'web-3']);
+  assert.ok(l4.boundsById['web-3'].width > 0);
+  assert.equal(l4.boundsById['web-4'].width, 0);
 });

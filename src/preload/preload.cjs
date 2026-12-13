@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('cockpit', {
     setSplit: (ratio) => ipcRenderer.invoke('layout:set-split', ratio),
     preset: (preset) => ipcRenderer.invoke('layout:preset', preset),
     setMode: (mode) => ipcRenderer.invoke('layout:set-mode', mode),
+    setStageMode: (mode) => ipcRenderer.invoke('layout:set-stage-mode', mode),
   },
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),
@@ -21,6 +22,8 @@ contextBridge.exposeInMainWorld('cockpit', {
     getStates: () => ipcRenderer.invoke('browser:get-states'),
     createPane: (input) => ipcRenderer.invoke('pane:create', input),
     closePane: (paneId) => ipcRenderer.invoke('pane:close', paneId),
+    focusPane: (paneId) => ipcRenderer.invoke('pane:focus', paneId),
+    pinPane: (paneId) => ipcRenderer.invoke('pane:pin', paneId),
     onState: (listener) => {
       const wrapped = (_event, payload) => listener(payload);
       ipcRenderer.on('browser:state', wrapped);

@@ -31,7 +31,7 @@ test('catalog is complete for every declared HTML control and has unique stable 
   assert(!catalog.uiControls.some(x=>x.selector==='#toolbarSplitter'));
   assert(!catalog.uiControls.some(x=>x.selector==='#stageDivider'));
   assert.equal(catalog.contract.twoPanedOnly, false);
-  assert.equal(catalog.contract.maxPanesPerInstance, 4);
+  assert.equal(catalog.contract.maxPanesPerInstance, 16);
 });
 
 test('all exposed preload IPC channels have both trusted handler and catalogue entry',()=>{

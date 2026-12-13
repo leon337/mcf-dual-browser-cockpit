@@ -1,4 +1,9 @@
-import { calculatePaneViewLayout, normalizePaneSplitRatio } from './pane-layout.mjs';
+import {
+  calculatePaneViewLayout,
+  calculateStageViewLayout,
+  normalizePaneSplitRatio,
+  normalizeStageMode,
+} from './pane-layout.mjs';
 
 function validContentSize(size) {
   return Array.isArray(size)
@@ -31,8 +36,13 @@ export function applyPaneViewBounds({
   panes = [],
   paneViews,
   displayMode = 'cockpit',
+  layoutMode = 'grid',
+  stageMode = '1x',
+  pinnedPaneId = null,
+  stagePaneIds = null,
   splitRatio = 0.5,
   appBarHeight = 48,
+  stageStripHeight = 36,
   paneToolbarHeight = 64,
   statusHeight = 28,
   gap = 8,
@@ -84,6 +94,51 @@ export function applyPaneViewBounds({
   }
 
   const [width, height] = contentSize;
+
+  if (layoutMode === 'stage') {
+    const paneIds = panes.map(p => p.id);
+    const resolvedPinned = pinnedPaneId && paneIds.includes(pinnedPaneId)
+      ? pinnedPaneId
+      : (paneIds[0] ?? null);
+    const orderedStageIds = Array.isArray(stagePaneIds)
+      ? [
+        ...stagePaneIds.filter(id => id !== resolvedPinned && paneIds.includes(id)),
+        ...paneIds.filter(id => id !== resolvedPinned && !stagePaneIds.includes(id)),
+      ]
+      : paneIds.filter(id => id !== resolvedPinned);
+
+    const layout = calculateStageViewLayout({
+      width,
+      height,
+      pinnedPaneId: resolvedPinned,
+      stagePaneIds: orderedStageIds,
+      stageMode: normalizeStageMode(stageMode),
+      splitRatio: ratio,
+      appBarHeight,
+      stageStripHeight,
+      paneToolbarHeight,
+      statusHeight,
+      gap,
+    });
+
+    if (window.isDestroyed?.()) {
+      return { status: 'unavailable', reason: 'window_destroyed' };
+    }
+
+    forEachLivePaneView(panes, paneViews, (view, pane) => {
+      const bounds = layout.boundsById[pane.id] ?? { x: 0, y: appBarHeight, width: 0, height: 0 };
+      view.setBounds(bounds);
+    });
+
+    return {
+      status: 'applied',
+      paneCount,
+      columns: layout.stageColumns,
+      rows: layout.stageRows,
+      ...layout,
+    };
+  }
+
   const layout = calculatePaneViewLayout({
     width,
     height,

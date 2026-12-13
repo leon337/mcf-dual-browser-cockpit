@@ -18,15 +18,17 @@
     </div>
 
     <div class="chat-actions">
-      <span id="paneCountLabel" class="pane-count">2 / 4 chats</span>
-      <select id="addChatProvider" class="provider-select" aria-label="Provedor do novo chat">
-        <option value="chatgpt">ChatGPT</option>
+      <span id="paneCountLabel" class="pane-count">2 / 16 painéis</span>
+      <select id="addChatProvider" class="provider-select" aria-label="Tipo do novo painel">
+        <option value="web" selected>Site / Web</option>
         <option value="gemini">Gemini</option>
+        <option value="chatgpt">ChatGPT</option>
       </select>
       <select id="addChatProfile" class="provider-select profile-select" aria-label="Perfil de autenticação">
+        <option value="workspace-shared">Logins salvos (Workspace)</option>
         <option value="new">Nova sessão isolada</option>
       </select>
-      <button id="addChatButton" class="primary-button compact-button" type="button">＋ Adicionar chat</button>
+      <button id="addChatButton" class="primary-button compact-button" type="button">＋ Novo painel</button>
     </div>
 
     <button id="controlCenterButton" class="control-entry" title="Abrir configurações e observabilidade" aria-expanded="false">
@@ -43,7 +45,20 @@
     </div>
   </header>
 
-  <section id="paneGrid" class="pane-grid" aria-label="Chats ativos"></section>
+  <section id="cockpitWorkspace" class="cockpit-workspace" aria-label="Área de trabalho do cockpit">
+    <aside id="sidePaneHost" class="side-pane-host" aria-label="Painel fixo de conversa"></aside>
+    <div id="stageColumn" class="stage-column">
+      <div id="stageStrip" class="stage-strip" aria-label="Painéis do palco dinâmico">
+        <div id="stageTabs" class="stage-tabs"></div>
+        <div class="stage-mode-group" role="group" aria-label="Modo de exibição do palco">
+          <button id="stageMode1x" class="stage-mode-btn active" type="button" data-stage-mode="1x" title="1 painel em foco">1×</button>
+          <button id="stageMode2x" class="stage-mode-btn" type="button" data-stage-mode="2x" title="2 painéis lado a lado">2×</button>
+          <button id="stageMode2x2" class="stage-mode-btn" type="button" data-stage-mode="2x2" title="Grade 2×2 (4 painéis)">2×2</button>
+        </div>
+      </div>
+      <section id="paneGrid" class="pane-grid stage-grid" aria-label="Painéis ativos no palco"></section>
+    </div>
+  </section>
 
   <main id="controlCenter" class="control-center hidden" aria-label="Painel de configurações e observabilidade">
     <aside class="control-sidebar">
