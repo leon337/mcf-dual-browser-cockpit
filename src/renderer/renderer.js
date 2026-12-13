@@ -21,9 +21,11 @@ let ratio = 0.36;
 let maxPanes = 16;
 let stageMode = '1x';
 let pinnedPaneId = 'chat';
+let maximizedPaneId = null;
 let stagePaneOrder = [];
 let visibleStageIds = [];
 let agentActivePaneId = null;
+let controlOwner = 'agent';
 let paneList = [];
 let toastTimer = null;
 let refreshTimer = null;
@@ -168,6 +170,13 @@ function buildPaneShell(pane, isPinned) {
   pinBtn.dataset.pinPane = pane.id;
   meta.append(pinBtn);
 
+  const isMaximized = maximizedPaneId === pane.id;
+  const maxBtn = element('button', `pane-maximize ${isMaximized ? 'active' : ''}`, isMaximized ? '⤢' : '⛶');
+  maxBtn.type = 'button';
+  maxBtn.title = isMaximized ? 'Restaurar painéis' : 'Maximizar este painel';
+  maxBtn.dataset.maximizePane = pane.id;
+  meta.append(maxBtn);
+
   if (!['chat', 'workspace'].includes(pane.id)) {
     const close = element('button', 'pane-close', '×');
     close.type = 'button';
@@ -212,21 +221,26 @@ function renderPaneGrid(panes, stageMeta = null) {
     if (Number.isInteger(stageMeta.maxPanes)) maxPanes = stageMeta.maxPanes;
     if (stageMeta.stageMode) stageMode = stageMeta.stageMode;
     if ('pinnedPaneId' in stageMeta) pinnedPaneId = stageMeta.pinnedPaneId;
+    if ('maximizedPaneId' in stageMeta) maximizedPaneId = stageMeta.maximizedPaneId;
     if (Array.isArray(stageMeta.stagePaneOrder)) stagePaneOrder = stageMeta.stagePaneOrder;
     if (Array.isArray(stageMeta.visibleStageIds)) visibleStageIds = stageMeta.visibleStageIds;
     if ('agentActivePaneId' in stageMeta) agentActivePaneId = stageMeta.agentActivePaneId;
+    if (stageMeta.controlOwner) controlOwner = stageMeta.controlOwner;
   }
 
   const paneMap = new Map(paneList.map(p => [p.id, p]));
   if (!pinnedPaneId || !paneMap.has(pinnedPaneId)) {
     pinnedPaneId = paneMap.has('chat') ? 'chat' : (paneList[0]?.id ?? null);
   }
+  if (maximizedPaneId && !paneMap.has(maximizedPaneId)) {
+    maximizedPaneId = null;
+  }
   const orderedStage = [
     ...stagePaneOrder.filter(id => id !== pinnedPaneId && paneMap.has(id)),
     ...paneList.map(p => p.id).filter(id => id !== pinnedPaneId && !stagePaneOrder.includes(id)),
   ];
   const slotLimit = stageMode === '2x2' ? 4 : stageMode === '2x' ? 2 : 1;
-  visibleStageIds = orderedStage.slice(0, slotLimit);
+  visibleStageIds = maximizedPaneId ? [maximizedPaneId] : orderedStage.slice(0, slotLimit);
 
   const count = paneList.length;
   paneCountLabel.textContent = `${count} / ${maxPanes} painéis`;
@@ -237,13 +251,16 @@ function renderPaneGrid(panes, stageMeta = null) {
   addChatProfile.replaceChildren();
   if (selectedProvider === 'web' || selectedProvider === 'gemini') {
     addChatProfile.add(new Option('Logins salvos (Workspace)', 'workspace-shared'));
+  } else if (selectedProvider === 'chatgpt') {
+    addChatProfile.add(new Option('Login salvo (ChatGPT)', 'chat-main'));
   }
   addChatProfile.add(new Option('Nova sessão isolada', 'new'));
-  for (const pane of paneList.filter(item => item.provider === selectedProvider && item.profileId !== 'workspace-shared')) {
+  for (const pane of paneList.filter(item => item.provider === selectedProvider && !['workspace-shared', 'chat-main'].includes(item.profileId))) {
     addChatProfile.add(new Option(`Perfil de ${pane.label || pane.id}`, pane.profileId));
   }
 
-  const pinnedPane = pinnedPaneId ? paneMap.get(pinnedPaneId) : null;
+  cockpitWorkspace.classList.toggle('has-maximized', Boolean(maximizedPaneId));
+  const pinnedPane = !maximizedPaneId && pinnedPaneId ? paneMap.get(pinnedPaneId) : null;
   sidePaneHost.replaceChildren(...(pinnedPane ? [buildPaneShell(pinnedPane, true)] : []));
 
   const tabNodes = orderedStage.map(id => {
@@ -304,6 +321,14 @@ async function refreshBridge() {
   pauseButton.textContent = state.paused ? 'RETOMAR' : 'PAUSAR';
   pauseButton.setAttribute('aria-pressed', String(state.paused));
   pauseButton.disabled = !state.enabled;
+  const takeoverButton = document.getElementById('takeoverButton');
+  if (takeoverButton) {
+    const isHuman = state.paused;
+    controlOwner = isHuman ? 'human' : 'agent';
+    takeoverButton.textContent = isHuman ? 'DEVOLVER AO AGENTE' : 'ASSUMIR CONTROLE';
+    takeoverButton.classList.toggle('human', isHuman);
+    takeoverButton.setAttribute('aria-pressed', String(isHuman));
+  }
   bridgeButton.classList.toggle('on', state.enabled);
   bridgeButton.querySelector('span:last-child').textContent = state.enabled ? `AGENT BRIDGE · ${state.port}` : 'AGENT BRIDGE OFF';
   copyTokenButton.classList.toggle('hidden', !state.enabled);
@@ -673,6 +698,12 @@ cockpitWorkspace.addEventListener('click', async event => {
     if (result?.ok) renderPaneGrid(result.states || paneList, result.stage || null);
     return;
   }
+  const maximizeButton = event.target.closest('[data-maximize-pane]');
+  if (maximizeButton) {
+    const result = await api.browser.maximizePane(maximizeButton.dataset.maximizePane);
+    if (result?.ok) renderPaneGrid(result.states || paneList, result.stage || null);
+    return;
+  }
   const focusTab = event.target.closest('[data-focus-pane]');
   if (focusTab) {
     const result = await api.browser.focusPane(focusTab.dataset.focusPane);
@@ -793,6 +824,19 @@ document.getElementById('settingsAutomationToggle').addEventListener('click', as
     setToast('Não foi possível alterar o estado da automação.', 'error');
     button.disabled = false;
   }
+});
+document.getElementById('takeoverButton').addEventListener('click', async () => {
+  try {
+    const state = await api.bridge.takeover();
+    await refreshBridge();
+    setToast(
+      state.paused
+        ? 'Controle assumido por você. O agente está pausado até você devolver.'
+        : 'Controle devolvido ao agente.',
+      'ok',
+    );
+    scheduleSnapshotRefresh();
+  } catch { setToast('Não foi possível alternar o controle.', 'error'); }
 });
 document.getElementById('pauseBridgeButton').addEventListener('click', async () => {
   try {

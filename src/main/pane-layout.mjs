@@ -96,6 +96,7 @@ export function calculateStageViewLayout({
   pinnedPaneId = null,
   stagePaneIds = [],
   stageMode = '1x',
+  maximizedPaneId = null,
   splitRatio = 0.36,
   appBarHeight = 48,
   stageStripHeight = 36,
@@ -120,6 +121,42 @@ export function calculateStageViewLayout({
 
   const totalHeight = Math.max(120, viewHeight - appBar - status);
   const boundsById = Object.create(null);
+
+  const allStageLayoutIds = [...(hasPinned ? [pinnedPaneId] : []), ...stageIds];
+  const resolvedMaximized = maximizedPaneId && allStageLayoutIds.includes(maximizedPaneId)
+    ? maximizedPaneId
+    : null;
+
+  if (resolvedMaximized) {
+    const stageTop = appBar + strip;
+    const stageContentHeight = Math.max(120, totalHeight - strip);
+    for (const paneId of allStageLayoutIds) {
+      if (paneId === resolvedMaximized) {
+        boundsById[paneId] = {
+          x: 0,
+          y: Math.round(stageTop + toolbar),
+          width: Math.max(1, Math.floor(viewWidth)),
+          height: Math.max(80, Math.floor(stageContentHeight - toolbar)),
+        };
+      } else {
+        boundsById[paneId] = { x: 0, y: Math.round(appBar), width: 0, height: 0 };
+      }
+    }
+    return {
+      layoutMode: 'stage',
+      stageMode: mode,
+      ratio,
+      pinnedPaneId: hasPinned ? pinnedPaneId : null,
+      maximizedPaneId: resolvedMaximized,
+      visibleStageIds: [resolvedMaximized],
+      hiddenStageIds: allStageLayoutIds.filter(id => id !== resolvedMaximized),
+      sideWidth: 0,
+      stageWidth: Math.floor(viewWidth),
+      stageColumns: 1,
+      stageRows: 1,
+      boundsById,
+    };
+  }
 
   if (!hasPinned && !hasStage) {
     return {
@@ -196,6 +233,7 @@ export function calculateStageViewLayout({
     stageMode: mode,
     ratio,
     pinnedPaneId: hasPinned ? pinnedPaneId : null,
+    maximizedPaneId: null,
     visibleStageIds,
     hiddenStageIds,
     sideWidth,

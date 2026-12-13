@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('cockpit', {
     closePane: (paneId) => ipcRenderer.invoke('pane:close', paneId),
     focusPane: (paneId) => ipcRenderer.invoke('pane:focus', paneId),
     pinPane: (paneId) => ipcRenderer.invoke('pane:pin', paneId),
+    maximizePane: (paneId) => ipcRenderer.invoke('pane:maximize', paneId),
     onState: (listener) => {
       const wrapped = (_event, payload) => listener(payload);
       ipcRenderer.on('browser:state', wrapped);
@@ -35,6 +36,7 @@ contextBridge.exposeInMainWorld('cockpit', {
   },
   bridge: {
     pause: () => ipcRenderer.invoke('bridge:pause'),
+    takeover: (owner) => ipcRenderer.invoke('bridge:takeover', owner),
     toggle: () => ipcRenderer.invoke('bridge:toggle'),
     getState: () => ipcRenderer.invoke('bridge:get-state'),
     getObservability: () => ipcRenderer.invoke('bridge:get-observability'),

@@ -133,6 +133,19 @@
       "invocation": "UI only (trusted renderer); no generic HTTP executor"
     },
     {
+      "id": "takeoverButton",
+      "selector": "#takeoverButton",
+      "tag": "button",
+      "label": "Assumir controle manual ou devolver ao agente",
+      "native": true,
+      "visibleConditional": false,
+      "action": "bridge.takeover",
+      "channel": "bridge:takeover",
+      "authority": "trusted-renderer",
+      "risk": "changes-pause-state",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
       "id": "pauseBridgeButton",
       "selector": "#pauseBridgeButton",
       "tag": "button",
@@ -479,6 +492,14 @@
       "risk": "side-effect"
     },
     {
+      "channel": "bridge:takeover",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
       "channel": "bridge:toggle",
       "exposedTo": "trusted local renderer via window.cockpit",
       "method": "ipcRenderer.invoke",
@@ -584,6 +605,14 @@
     },
     {
       "channel": "pane:focus",
+      "exposedTo": "trusted local renderer via window.cockpit.browser",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "pane:maximize",
       "exposedTo": "trusted local renderer via window.cockpit.browser",
       "method": "ipcRenderer.invoke",
       "authorization": "senderFrame+mainWindow.webContents",

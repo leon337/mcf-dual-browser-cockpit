@@ -122,4 +122,16 @@ test('stage layout keeps pinned side panel fixed and places 1x, 2x, 2x2 panes on
   assert.deepEqual(l4.visibleStageIds, ['web-2', 'web-1', 'workspace', 'web-3']);
   assert.ok(l4.boundsById['web-3'].width > 0);
   assert.equal(l4.boundsById['web-4'].width, 0);
+
+  const lMax = calculateStageViewLayout({
+    width: 1400, height: 900, pinnedPaneId: 'chat', stageMode: '2x2',
+    maximizedPaneId: 'web-2',
+    stagePaneIds,
+  });
+  assert.equal(lMax.maximizedPaneId, 'web-2');
+  assert.deepEqual(lMax.visibleStageIds, ['web-2']);
+  assert.equal(lMax.boundsById['web-2'].x, 0);
+  assert.equal(lMax.boundsById['web-2'].width, 1400);
+  assert.equal(lMax.boundsById.chat.width, 0);
+  assert.equal(lMax.boundsById['web-1'].width, 0);
 });

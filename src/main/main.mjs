@@ -65,8 +65,10 @@ const persistentBrowserSessions = new Map();
 let splitRatio = 0.36;
 let stageMode = '1x';
 let pinnedPaneId = 'chat';
+let maximizedPaneId = null;
 let stagePaneOrder = [];
 let agentActivePaneId = null;
+let controlOwner = 'agent';
 let currentDisplayMode = 'cockpit';
 let lastPaneLayoutDeferral = null;
 let controlSettings = { ...DEFAULT_CONTROL_SETTINGS };
@@ -254,6 +256,27 @@ function scheduleRuntimeStatePersist(delay = 250) {
   }, delay);
 }
 
+function isTrustedMediaOrigin(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'gemini.google.com' ||
+      host.endsWith('.google.com') ||
+      host === 'chatgpt.com' ||
+      host.endsWith('.chatgpt.com') ||
+      host.endsWith('.openai.com') ||
+      host === 'claude.ai' ||
+      host.endsWith('.claude.ai') ||
+      host === 'muse.ai' ||
+      host.endsWith('.muse.ai')
+    );
+  } catch {
+    return false;
+  }
+}
+
 function configureSession(partition, { chat = false, provider = 'browser', workspace = false } = {}) {
   const existing = persistentBrowserSessions.get(partition);
   if (existing) return existing;
@@ -265,17 +288,20 @@ function configureSession(partition, { chat = false, provider = 'browser', works
     ses.setUserAgent(currentUA.replace(/\sElectron\/[^\s]+/g, ''));
   }
 
-  ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
-    let trusted = false;
-    try {
-      const host = new URL(details.requestingUrl || webContents.getURL()).hostname;
-      trusted = provider === 'gemini'
-        ? host === 'gemini.google.com'
-        : (host === 'chatgpt.com' || host.endsWith('.openai.com') || host.endsWith('.chatgpt.com'));
-    } catch {}
+  const allowedPermissions = new Set(['media', 'audioCapture', 'clipboard-sanitized-write', 'fullscreen']);
 
-    const allowedForChat = chat && trusted && ['media', 'clipboard-sanitized-write', 'fullscreen'].includes(permission);
-    callback(Boolean(allowedForChat));
+  ses.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    if (!allowedPermissions.has(permission)) return false;
+    return isTrustedMediaOrigin(requestingOrigin || webContents?.getURL?.());
+  });
+
+  ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    if (!allowedPermissions.has(permission)) {
+      callback(false);
+      return;
+    }
+    const targetUrl = details?.requestingUrl || webContents?.getURL?.();
+    callback(isTrustedMediaOrigin(targetUrl));
   });
 
   const downloadDir = path.join(app.getPath('downloads'), workspace ? 'MCF-Workspace' : provider === 'gemini' ? 'MCF-Gemini' : provider === 'chatgpt' ? 'MCF-ChatGPT' : 'MCF-Browser');
@@ -1924,10 +1950,12 @@ function getStageState() {
     layoutMode: 'stage',
     stageMode,
     pinnedPaneId,
+    maximizedPaneId,
     stagePaneOrder: [...stagePaneOrder],
     visibleStageIds,
     hiddenStageIds,
     agentActivePaneId,
+    controlOwner: bridge?.paused ? 'human' : controlOwner,
     maxPanes: MAX_PANES_PER_INSTANCE,
   };
 }
@@ -1982,6 +2010,7 @@ function updateViewBounds() {
     layoutMode: 'stage',
     stageMode,
     pinnedPaneId,
+    maximizedPaneId,
     stagePaneIds: stagePaneOrder,
     splitRatio,
     appBarHeight: APPBAR_HEIGHT,
@@ -2300,6 +2329,8 @@ function createAdditionalPane(input = {}) {
   if (!profileId) {
     if (!isolated && (provider === 'web' || provider === 'gemini')) {
       profileId = 'workspace-shared';
+    } else if (!isolated && provider === 'chatgpt') {
+      profileId = 'chat-main';
     } else {
       profileId = `profile-${provider}-${randomUUID().slice(0, 8)}`;
     }
@@ -2339,11 +2370,16 @@ function focusStagePane(input = {}) {
   if (!id) return { ok: false, error: 'pane_not_found' };
   if (input?.stageMode) {
     stageMode = normalizeStageMode(input.stageMode);
+    maximizedPaneId = null;
+  }
+  if (typeof input?.maximize === 'boolean') {
+    maximizedPaneId = input.maximize ? id : null;
   }
   if (input?.pin === true) {
     pinnedPaneId = id;
   } else if (id !== pinnedPaneId) {
     stagePaneOrder = [id, ...stagePaneOrder.filter(item => item !== id)];
+    if (maximizedPaneId && maximizedPaneId !== id) maximizedPaneId = id;
   }
   if (input?.fromAgent) {
     agentActivePaneId = id;
@@ -2370,9 +2406,19 @@ function pinStagePane(paneId) {
 function setStageModeValue(mode) {
   const normalized = normalizeStageMode(mode);
   stageMode = normalized;
+  maximizedPaneId = null;
   updateViewBounds();
   scheduleRuntimeStatePersist();
   return { ok: true, stageMode, stage: getStageState(), states: listPaneStates() };
+}
+
+function toggleMaximizePane(paneId) {
+  const id = paneRegistry.resolveId(paneId);
+  if (!id) return { ok: false, error: 'pane_not_found' };
+  maximizedPaneId = maximizedPaneId === id ? null : id;
+  updateViewBounds();
+  scheduleRuntimeStatePersist();
+  return { ok: true, maximizedPaneId, stage: getStageState(), states: listPaneStates() };
 }
 
 function notifyAgentPaneActivity(paneId) {
@@ -2400,6 +2446,7 @@ function closeAdditionalPane(paneId) {
   delete viewState[id];
   stagePaneOrder = stagePaneOrder.filter(item => item !== id);
   if (pinnedPaneId === id) pinnedPaneId = 'chat';
+  if (maximizedPaneId === id) maximizedPaneId = null;
   if (agentActivePaneId === id) agentActivePaneId = null;
   updateViewBounds();
   scheduleRuntimeStatePersist();
@@ -2468,8 +2515,49 @@ handleTrusted('control:copy-catalog', () => {
 
 handleTrusted('bridge:pause', () => {
   const state = bridge.setPaused(!bridge.paused);
+  controlOwner = state.paused ? 'human' : 'agent';
+  if (state.paused) agentActivePaneId = null;
   persistBridgeState(state);
-  return state;
+  updateViewBounds();
+  return { ...state, controlOwner };
+});
+
+handleTrusted('bridge:takeover', async (_event, desiredOwner = null) => {
+  const targetOwner = desiredOwner === 'human' || desiredOwner === 'agent'
+    ? desiredOwner
+    : (bridge?.paused ? 'agent' : 'human');
+
+  if (targetOwner === 'human') {
+    const state = bridge.setPaused(true);
+    controlOwner = 'human';
+    agentActivePaneId = null;
+    persistBridgeState(state);
+    bridge?.publishLiveEvent({
+      type: 'CONTROL_TAKEOVER',
+      source: 'CockpitUI',
+      authority: 'human',
+      controlOwner: 'human',
+    });
+    emitBridgeEvent({ level: 'warn', message: 'Controle assumido por você (agente pausado)' });
+    updateViewBounds();
+    return { ...state, controlOwner };
+  }
+
+  if (bridge && !bridge.enabled) {
+    await bridge.start();
+  }
+  const state = bridge.setPaused(false);
+  controlOwner = 'agent';
+  persistBridgeState(state);
+  bridge?.publishLiveEvent({
+    type: 'CONTROL_HANDBACK',
+    source: 'CockpitUI',
+    authority: 'human',
+    controlOwner: 'agent',
+  });
+  emitBridgeEvent({ level: 'ok', message: 'Controle devolvido ao agente' });
+  updateViewBounds();
+  return { ...state, controlOwner };
 });
 
 handleTrusted('layout:set-split', (_event, ratio) => {
@@ -2536,6 +2624,7 @@ handleTrusted('pane:create', (_event, input) => createAdditionalPane(input ?? {}
 handleTrusted('pane:close', (_event, paneId) => closeAdditionalPane(paneId));
 handleTrusted('pane:focus', (_event, paneId) => focusStagePane(paneId));
 handleTrusted('pane:pin', (_event, paneId) => pinStagePane(paneId));
+handleTrusted('pane:maximize', (_event, paneId) => toggleMaximizePane(paneId));
 handleTrusted('layout:set-stage-mode', (_event, mode) => setStageModeValue(mode));
 handleTrusted('workspace:capture', async () => captureWorkspace());
 

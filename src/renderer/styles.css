@@ -775,6 +775,26 @@ body.control-mode .statusbar .dot { box-shadow: none; }
   cursor: pointer;
 }
 .pane-pin:hover, .pane-pin.pinned { border-color: #5b89c4; color: #d9eaff; background: #1d324d; }
+.pane-maximize {
+  margin-left: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid #30425a;
+  border-radius: 5px;
+  background: #141f2e;
+  color: #9fb3cc;
+  font-size: 11px;
+  cursor: pointer;
+}
+.pane-maximize:hover, .pane-maximize.active { border-color: #5b89c4; color: #ffffff; background: #233c5e; }
+.cockpit-workspace.has-maximized .side-pane-host { display: none; }
+.cockpit-workspace.has-maximized .stage-column { flex: 1; width: 100%; }
+.takeover-btn.human {
+  background: #3d2a12;
+  border-color: #d98a2b;
+  color: #ffd9a6;
+}
+.takeover-btn.human:hover { background: #523818; color: #ffffff; }
 .owner-badge.web { background: #1a2d3d; border: 1px solid #346082; color: #95d5ff; }
 @media (max-width: 1120px) {
   .brand-group { min-width:220px; }
