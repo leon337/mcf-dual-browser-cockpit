@@ -6,9 +6,17 @@ const finiteNumber = (value, name, { min = 0 } = {}) => {
   return number;
 };
 
+export function normalizePaneSplitRatio(value = 0.5) {
+  const requestedRatio = Number(value);
+  return Math.min(0.72, Math.max(0.28,
+    Number.isFinite(requestedRatio) ? requestedRatio : 0.5));
+}
+
 /**
  * Computes the native WebContentsView rectangles for the responsive pane grid.
  * With multiple panes, the configured ratio applies to both grid columns.
+ * Input dimensions are intentionally strict; callers must validate native
+ * window measurements at the Electron boundary before calling this function.
  */
 export function calculatePaneViewLayout({
   width,
@@ -31,9 +39,7 @@ export function calculatePaneViewLayout({
   const status = finiteNumber(statusHeight, 'status_height');
   const gutter = finiteNumber(gap, 'gap');
 
-  const requestedRatio = Number(splitRatio);
-  const ratio = Math.min(0.72, Math.max(0.28,
-    Number.isFinite(requestedRatio) ? requestedRatio : 0.5));
+  const ratio = normalizePaneSplitRatio(splitRatio);
   const columns = paneCount <= 1 ? 1 : 2;
   const rows = Math.max(1, Math.ceil(paneCount / columns));
   const availableWidth = Math.max(columns,
