@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { classifyAuthSurface, sanitizeAuthUrl } from '../src/main/auth-detector.mjs';
+import { AUTH_PROBE_SCRIPT, classifyAuthSurface, sanitizeAuthUrl } from '../src/main/auth-detector.mjs';
 import { LocalAgentBridge } from '../src/main/bridge.mjs';
 
 test('sanitizeAuthUrl strips query, hash, and credentials', () => {
@@ -161,4 +161,21 @@ test('GET /v1/auth-status inspects single pane and all panes even when paused', 
   } finally {
     await bridge.stop();
   }
+});
+
+test('classifyAuthSurface does not false-positive on logged-in Muse pane mentioning captcha/2FA', () => {
+  const res = classifyAuthSurface({
+    url: 'https://muse.ai/',
+    title: 'Conversa — Sofia',
+    text: 'O alerta tela de login detectada (captcha_or_2fa) é um erro. Confirme que você é humano, código de verificação e passkey foram só citados na conversa.',
+    hasWorkspaceComposer: true,
+    loginButtons: ['Fazer login'],
+  });
+  assert.equal(res.requiresAuth, false);
+  assert.equal(res.stage, 'authenticated');
+  assert.equal(res.hasCaptchaOr2FA, false);
+});
+
+test('AUTH_PROBE_SCRIPT recognizes the Muse message composer', () => {
+  assert.ok(AUTH_PROBE_SCRIPT.includes('textarea[aria-label="Mensagem"]'));
 });

@@ -377,6 +377,20 @@ async function refreshPaneAuthState(key) {
   emitState(key, wc);
 
   const becameAuthRequired = next.requiresAuth && (!previous?.requiresAuth || previous?.stage !== next.stage);
+  const becameAuthenticated = Boolean(previous?.requiresAuth) && !next.requiresAuth;
+  if (becameAuthenticated) {
+    bridge?.publishLiveEvent({
+      type: 'AUTH_RESOLVED',
+      source: 'AuthDetector',
+      authority: 'observational',
+      pane: key,
+      auth: next,
+    });
+    emitBridgeEvent({
+      level: 'ok',
+      message: `${key}: sessão autenticada confirmada`,
+    });
+  }
   if (becameAuthRequired) {
     bridge?.publishLiveEvent({
       type: 'AUTH_REQUIRED',
@@ -534,6 +548,10 @@ function secureWebContents(key, view, partition) {
   wc.on('page-title-updated', (_event, title) => {
     emitState(key, wc);
     publishNavigationEvent('PAGE_TITLE_UPDATED', { title: String(title || wc.getTitle() || '').slice(0, 300) });
+    // SPA login flows often finish without a navigation event; a title
+    // change is a cheap signal to re-check auth so a stale login alert
+    // does not linger on an already authenticated pane.
+    schedulePaneAuthCheck(key, 350);
   });
   wc.on('render-process-gone', (_event, details) => {
     publishNavigationEvent('RENDERER_CRASHED', { reason: String(details?.reason || 'unknown').slice(0, 100), exitCode: Number.isFinite(details?.exitCode) ? details.exitCode : null });

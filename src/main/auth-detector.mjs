@@ -81,6 +81,27 @@ function classifySingleSurface(surface = {}) {
   const hasCaptchaOr2FA = hasOtpOr2FAField || hasCaptchaOrChallenge || TWO_FA_OR_CAPTCHA_RE.test(`${title}\n${text.slice(0, 2000)}`);
   const hasConsentButton = loginButtons.some(label => CONSENT_BUTTON_RE.test(label));
 
+  // A visible workspace composer with no password/OTP/captcha challenge is
+  // strong evidence of an authenticated session. Conversation content may
+  // legitimately mention login, 2FA or captcha; that text alone must not
+  // flip an already logged-in pane (e.g. Muse) to requiresAuth.
+  const authenticatedWorkspace =
+    hasWorkspaceComposer && !hasPasswordField && !hasOtpOr2FAField && !hasCaptchaOrChallenge;
+  if (authenticatedWorkspace && !authUrlMatch) {
+    return {
+      requiresAuth: false,
+      stage: 'authenticated',
+      providerHint,
+      url: cleanUrl,
+      title,
+      loginOptions: [],
+      accounts: [],
+      hasPasswordField: false,
+      hasEmailOrUsernameField: false,
+      hasCaptchaOr2FA: false,
+    };
+  }
+
   if (hasCaptchaOr2FA && (authUrlMatch || hasPasswordField || hasOtpOr2FAField || hasCaptchaOrChallenge)) {
     return {
       requiresAuth: true,
@@ -240,7 +261,7 @@ export const AUTH_PROBE_SCRIPT = `(() => {
   });
 
   const hasWorkspaceComposer = Boolean(
-    document.querySelector('#prompt-textarea, [data-testid="composer"], rich-textarea, div.ProseMirror[contenteditable="true"]')
+    document.querySelector('#prompt-textarea, [data-testid="composer"], rich-textarea, div.ProseMirror[contenteditable="true"], textarea[aria-label="Mensagem"], textarea[placeholder="Mensagem"], textarea[aria-label="Message"], textarea[placeholder="Message"]')
   );
 
   const hasCaptchaOrChallenge = [...document.querySelectorAll('iframe, div')]
