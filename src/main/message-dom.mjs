@@ -12,7 +12,10 @@ export function observeUserTurns(document, pane) {
           : [...document.querySelectorAll('[data-message-author-role="user"]')];
       })();
   const getText = node => {
-    if (pane !== 'workspace') return normalize(node?.innerText || node?.textContent);
+    if (pane !== 'workspace') {
+      return normalize(node?.innerText || node?.textContent)
+        .replace(/\s+(mostrar mais|show more)$/i, '');
+    }
     const raw = String(node?.querySelector?.('.query-content')?.innerText
       || node?.innerText || node?.textContent || '');
     // Gemini renders "Você disse <preview>\n\n<full prompt>" in the
@@ -157,19 +160,38 @@ export class GenerationStallTracker {
  * DOM-only, read-only turn extraction for ChatGPT panes. Supports the
  * legacy [data-message-author-role] DOM and the 2026 modern DOM, where
  * turns are [data-content-search-unit-key="...:user|assistant"] units
- * and no author-role attribute exists. Serialized into the page with
- * .toString(), so keep it self-contained and free of imports.
- * Returns [{ role, text, messageId }] in document order.
+ * inside [data-turn-key] containers and no author-role attribute
+ * exists. Serialized into the page with .toString(), so keep both
+ * functions self-contained and free of imports; when serializing
+ * observeTurns, serialize observeTurnNodes first in the same scope.
+ * observeTurnNodes returns [{ role, text, messageId, turnKey, node,
+ * turnNode }] in document order; node/turnNode are page-side only.
  */
-export function observeTurns(document) {
-  const textOf = node => String(node?.innerText || node?.textContent || '');
+export function observeTurnNodes(document) {
+  const cleanText = (role, node) => {
+    let text = String(node?.innerText || node?.textContent || '');
+    if (role === 'assistant') {
+      text = text.replace(/^\s*(chatgpt disse|chatgpt said)\s*:\s*/i, '');
+    }
+    if (role === 'user') {
+      text = text.replace(/\s+(mostrar mais|show more)\s*$/i, '');
+    }
+    return text;
+  };
   const legacy = [...document.querySelectorAll('[data-message-author-role]')];
   if (legacy.length) {
-    return legacy.map(node => ({
-      role: node.getAttribute('data-message-author-role'),
-      text: textOf(node),
-      messageId: node.getAttribute('data-message-id') || null,
-    })).filter(turn => turn.role === 'user' || turn.role === 'assistant');
+    return legacy.map(node => {
+      const role = node.getAttribute('data-message-author-role');
+      const turnNode = node.closest?.('section[data-testid^="conversation-turn-"]') || null;
+      return {
+        role,
+        text: cleanText(role, node),
+        messageId: node.getAttribute('data-message-id') || null,
+        turnKey: turnNode?.getAttribute('data-testid') || null,
+        node,
+        turnNode,
+      };
+    }).filter(turn => turn.role === 'user' || turn.role === 'assistant');
   }
   const units = [...document.querySelectorAll('[data-content-search-unit-key]')];
   const seen = new Set();
@@ -180,15 +202,35 @@ export function observeTurns(document) {
       : key.endsWith(':assistant') ? 'assistant' : null;
     if (!role || seen.has(key)) continue;
     seen.add(key);
-    const ids = String(node.getAttribute('data-chatgpt-search-message-ids') || '')
+    const idsHolder = node.closest?.('[data-chatgpt-search-message-ids]') || node;
+    const ids = String(idsHolder.getAttribute('data-chatgpt-search-message-ids') || '')
       .split(/\s+/).filter(Boolean);
+    const turnNode = node.closest?.('[data-turn-key]')
+      || node.closest?.('[data-content-search-turn-key]')
+      || null;
     turns.push({
       role,
-      text: textOf(node),
+      text: cleanText(role, node),
       messageId: ids[0]
-        || node.getAttribute('data-accepted-prompt-id')
+        || node.closest?.('[data-accepted-prompt-id]')
+          ?.getAttribute('data-accepted-prompt-id')
         || null,
+      turnKey: turnNode?.getAttribute('data-turn-key')
+        || turnNode?.getAttribute('data-content-search-turn-key')
+        || key.split(':').slice(0, -2).join(':')
+        || null,
+      node,
+      turnNode,
     });
   }
   return turns;
+}
+
+export function observeTurns(document) {
+  return observeTurnNodes(document).map(turn => ({
+    role: turn.role,
+    text: turn.text,
+    messageId: turn.messageId,
+    turnKey: turn.turnKey,
+  }));
 }

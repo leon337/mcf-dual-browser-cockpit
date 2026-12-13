@@ -18,7 +18,7 @@ import { PaneRegistry, MAX_PANES_PER_INSTANCE, SUPPORTED_PROVIDERS, SHARED_WORKS
 import { normalizeStageMode, stageSlotCapacity } from './pane-layout.mjs';
 import { applyPaneViewBounds } from './pane-view-bounds.mjs';
 import { AUTH_PROBE_SCRIPT, classifyAuthSurface } from './auth-detector.mjs';
-import { observeTurns } from './message-dom.mjs';
+import { observeTurns, observeTurnNodes } from './message-dom.mjs';
 import {
   releaseClosedWindowPaneResources,
   reopenAfterWindowTeardown,
@@ -696,6 +696,7 @@ async function inspectIdentityBootstrap(
     'const expectedUserMessageId=' + JSON.stringify(userMessageId) + ';',
     'const expectedConversationUrl=' + JSON.stringify(expectedConversationUrl) + ';',
     'const expectedProjectRoot=' + JSON.stringify(expectedProjectRoot) + ';',
+    'const observeTurnNodes=' + observeTurnNodes.toString() + ';',
     'const observeTurns=' + observeTurns.toString() + ';',
     'const messages=observeTurns(document);',
     'const users=messages.filter(n=>n.role==="user");',
@@ -763,7 +764,8 @@ async function waitForAssistantMarker(pane, marker, timeoutMs = 60000) {
   while (Date.now() < deadline) {
     if (wc.isDestroyed()) return false;
     const found = await wc.executeJavaScript(
-      '(() => { const observeTurns=' + observeTurns.toString() + ';'
+      '(() => { const observeTurnNodes=' + observeTurnNodes.toString() + ';'
+      + ' const observeTurns=' + observeTurns.toString() + ';'
       + ' return observeTurns(document).some(turn => turn.role === "assistant"'
       + ' && String(turn.text || "").includes(' + JSON.stringify(marker) + ')); })()',
       true,
@@ -827,10 +829,9 @@ async function waitForAssistantStart(
         const activityTextObserved = /pensando|thinking|ferramenta chamada|tool called|tool use|analisando|working|processing|searching|pesquisando/i.test(statusText);
         const activityObserved = Boolean(stopControl || busyObserved || activityTextObserved);
 
-        const allMessages = [...document.querySelectorAll('[data-message-author-role]')];
-        const assistants = allMessages.filter(node =>
-          node.getAttribute('data-message-author-role') === 'assistant'
-        );
+        const observeTurnNodes = ${observeTurnNodes.toString()};
+        const allMessages = observeTurnNodes(document);
+        const assistants = allMessages.filter(turn => turn.role === 'assistant');
         if (!assistants.length) {
           return {
             found:false,
@@ -846,9 +847,8 @@ async function waitForAssistantStart(
         let linkedUserMessageId = null;
 
         if (userMessageId) {
-          const userIndex = allMessages.findIndex(node =>
-            node.getAttribute('data-message-author-role') === 'user'
-            && node.getAttribute('data-message-id') === userMessageId
+          const userIndex = allMessages.findIndex(turn =>
+            turn.role === 'user' && turn.messageId === userMessageId
           );
           if (userIndex < 0) {
             return {
@@ -862,14 +862,14 @@ async function waitForAssistantStart(
             };
           }
           linkedUserMessageId = userMessageId;
-          const userNode = allMessages[userIndex];
-          const turns = [...document.querySelectorAll('section[data-testid^="conversation-turn-"]')];
-          const userTurn = userNode.closest('section[data-testid^="conversation-turn-"]');
+          const userTurnObj = allMessages[userIndex];
+          const turns = [...document.querySelectorAll('section[data-testid^="conversation-turn-"], [data-turn-key]')];
+          const userTurn = userTurnObj.turnNode;
           const userTurnIndex = turns.indexOf(userTurn);
           const nextTurn = userTurnIndex >= 0 ? turns[userTurnIndex + 1] : null;
           const nextTurnText = String(nextTurn?.innerText || nextTurn?.textContent || '').trim();
-          const nextTurnHasUser = Boolean(nextTurn?.querySelector('[data-message-author-role="user"]'));
-          const nextTurnHasAssistant = Boolean(nextTurn?.querySelector('[data-message-author-role="assistant"]'));
+          const nextTurnHasUser = Boolean(nextTurn?.querySelector('[data-message-author-role="user"], [data-content-search-unit-key$=":user"]'));
+          const nextTurnHasAssistant = Boolean(nextTurn?.querySelector('[data-message-author-role="assistant"], [data-content-search-unit-key$=":assistant"]'));
           const interruptionButton = nextTurn
             ? [...nextTurn.querySelectorAll('button')].find(button => {
                 const text = String(button.innerText || button.textContent || '').trim();
@@ -888,7 +888,7 @@ async function waitForAssistantStart(
             };
           }
           for (let i = userIndex + 1; i < allMessages.length; i += 1) {
-            const role = allMessages[i].getAttribute('data-message-author-role');
+            const role = allMessages[i].role;
             if (role === 'user') break;
             if (role === 'assistant') {
               candidate = allMessages[i];
@@ -896,14 +896,14 @@ async function waitForAssistantStart(
             }
           }
         } else if (baselineAssistantMessageId) {
-          const baselineIndex = assistants.findIndex(node =>
-            node.getAttribute('data-message-id') === baselineAssistantMessageId
+          const baselineIndex = assistants.findIndex(turn =>
+            turn.messageId === baselineAssistantMessageId
           );
           if (baselineIndex >= 0 && baselineIndex < assistants.length - 1) {
             candidate = assistants[assistants.length - 1];
           } else if (baselineIndex < 0) {
             const last = assistants[assistants.length - 1];
-            const lastId = last?.getAttribute('data-message-id') || null;
+            const lastId = last?.messageId || null;
             if (lastId && lastId !== baselineAssistantMessageId) candidate = last;
           }
         } else {
@@ -920,7 +920,7 @@ async function waitForAssistantStart(
             url:location.href,
           };
         }
-        const assistantMessageId = candidate.getAttribute('data-message-id') || null;
+        const assistantMessageId = candidate.messageId || null;
         if (!assistantMessageId) {
           return {
             found:false,
@@ -930,7 +930,7 @@ async function waitForAssistantStart(
           };
         }
 
-        const text = String(candidate.innerText || candidate.textContent || '');
+        const text = String(candidate.text || '');
         return {
           found:true,
           assistantMessageId,
@@ -1070,18 +1070,16 @@ async function waitForAssistantResult(
             && style.display !== 'none'
             && style.visibility !== 'hidden';
         };
-        const allMessages = [...document.querySelectorAll('[data-message-author-role]')];
-        const assistants = allMessages.filter(node =>
-          node.getAttribute('data-message-author-role') === 'assistant'
-        );
+        const observeTurnNodes = ${observeTurnNodes.toString()};
+        const allMessages = observeTurnNodes(document);
+        const assistants = allMessages.filter(turn => turn.role === 'assistant');
 
         let message = null;
         let linkedUserMessageId = null;
 
         if (userMessageId) {
-          const userIndex = allMessages.findIndex(node =>
-            node.getAttribute('data-message-author-role') === 'user'
-            && node.getAttribute('data-message-id') === userMessageId
+          const userIndex = allMessages.findIndex(turn =>
+            turn.role === 'user' && turn.messageId === userMessageId
           );
           if (userIndex < 0) {
             return {
@@ -1095,14 +1093,14 @@ async function waitForAssistantResult(
           }
           if (userIndex >= 0) {
             linkedUserMessageId = userMessageId;
-            const userNode = allMessages[userIndex];
-            const turns = [...document.querySelectorAll('section[data-testid^="conversation-turn-"]')];
-            const userTurn = userNode.closest('section[data-testid^="conversation-turn-"]');
+            const userTurnObj = allMessages[userIndex];
+            const turns = [...document.querySelectorAll('section[data-testid^="conversation-turn-"], [data-turn-key]')];
+            const userTurn = userTurnObj.turnNode;
             const userTurnIndex = turns.indexOf(userTurn);
             const nextTurn = userTurnIndex >= 0 ? turns[userTurnIndex + 1] : null;
             const nextTurnText = String(nextTurn?.innerText || nextTurn?.textContent || '').trim();
-            const nextTurnHasUser = Boolean(nextTurn?.querySelector('[data-message-author-role="user"]'));
-            const nextTurnHasAssistant = Boolean(nextTurn?.querySelector('[data-message-author-role="assistant"]'));
+            const nextTurnHasUser = Boolean(nextTurn?.querySelector('[data-message-author-role="user"], [data-content-search-unit-key$=":user"]'));
+            const nextTurnHasAssistant = Boolean(nextTurn?.querySelector('[data-message-author-role="assistant"], [data-content-search-unit-key$=":assistant"]'));
             const interruptionButton = nextTurn
               ? [...nextTurn.querySelectorAll('button')].find(button => {
                   const text = String(button.innerText || button.textContent || '').trim();
@@ -1121,7 +1119,7 @@ async function waitForAssistantResult(
               };
             }
             for (let i = userIndex + 1; i < allMessages.length; i += 1) {
-              const role = allMessages[i].getAttribute('data-message-author-role');
+              const role = allMessages[i].role;
               if (role === 'user') break;
               if (role === 'assistant') {
                 message = allMessages[i];
@@ -1132,14 +1130,14 @@ async function waitForAssistantResult(
         }
 
         if (!message && acceptedAssistantMessageId) {
-          message = assistants.find(node =>
-            node.getAttribute('data-message-id') === acceptedAssistantMessageId
+          message = assistants.find(turn =>
+            turn.messageId === acceptedAssistantMessageId
           ) || null;
         }
 
         if (!message && !acceptedAssistantMessageId) {
-          message = [...assistants].reverse().find(node =>
-            marker && String(node.innerText || node.textContent || '').includes(marker)
+          message = [...assistants].reverse().find(turn =>
+            marker && String(turn.text || '').includes(marker)
           ) || null;
         }
 
@@ -1152,8 +1150,8 @@ async function waitForAssistantResult(
           };
         }
 
-        const text = String(message.innerText || message.textContent || '');
-        const currentAssistantMessageId = message.getAttribute('data-message-id') || null;
+        const text = String(message.text || '');
+        const currentAssistantMessageId = message.messageId || null;
         const assistantIdMigratedFrom = acceptedAssistantMessageId
           && currentAssistantMessageId
           && currentAssistantMessageId !== acceptedAssistantMessageId
@@ -1162,9 +1160,7 @@ async function waitForAssistantResult(
           : null;
         const messageIndex = allMessages.indexOf(message);
         const laterUserMessageObserved = messageIndex >= 0
-          && allMessages.slice(messageIndex + 1).some(node =>
-            node.getAttribute('data-message-author-role') === 'user'
-          );
+          && allMessages.slice(messageIndex + 1).some(turn => turn.role === 'user');
         const stopControl = [...document.querySelectorAll('button')].find(button => {
           if (!visible(button)) return false;
           return isStopControl({
@@ -1175,7 +1171,7 @@ async function waitForAssistantResult(
           });
         });
 
-        const turn = message.closest('section[data-testid^="conversation-turn-"]');
+        const turn = message.turnNode;
         const turnText = String(turn?.innerText || turn?.textContent || '').trim();
         const turnInterruptionButton = turn
           ? [...turn.querySelectorAll('button')].find(button => {
@@ -1185,8 +1181,8 @@ async function waitForAssistantResult(
           : null;
         const interrupted = Boolean(
           turnInterruptionButton
-          && !turn?.querySelector('[data-message-author-role="assistant"]')
-          && !turn?.querySelector('[data-message-author-role="user"]')
+          && !turn?.querySelector('[data-message-author-role="assistant"], [data-content-search-unit-key$=":assistant"]')
+          && !turn?.querySelector('[data-message-author-role="user"], [data-content-search-unit-key$=":user"]')
         );
         const finalActionButtons = turn
           ? [...turn.querySelectorAll('button')].filter(visible)
@@ -1383,17 +1379,18 @@ async function recoverMissionDelivery(
     'const envelopeId=' + JSON.stringify(envelopeId) + ';',
     'const missionId=' + JSON.stringify(missionId) + ';',
     'if (!envelopeId) return {ok:false,error:"envelope_id_required"};',
-    'const messages=[...document.querySelectorAll("[data-message-author-role]")];',
-    'const users=messages.filter(n=>n.getAttribute("data-message-author-role")==="user");',
+    'const observeTurnNodes=' + observeTurnNodes.toString() + ';',
+    'const messages=observeTurnNodes(document);',
+    'const users=messages.filter(n=>n.role==="user");',
     'const envelopeNeedle="\"envelopeId\": \""+envelopeId+"\"";',
     'const missionNeedle=missionId ? "\"missionId\": \""+missionId+"\"" : null;',
-    'const matches=users.filter(n=>{const t=String(n.innerText||n.textContent||""); return t.includes("[MCF MISSION ENVELOPE]") && t.includes(envelopeNeedle) && (!missionNeedle || t.includes(missionNeedle));});',
+    'const matches=users.filter(n=>{const t=String(n.text||""); return t.includes("[MCF MISSION ENVELOPE]") && t.includes(envelopeNeedle) && (!missionNeedle || t.includes(missionNeedle));});',
     'if (matches.length!==1) return {ok:false,error:matches.length?"mission_delivery_anchor_ambiguous":"mission_delivery_anchor_not_found",matchCount:matches.length,url:location.href};',
     'const user=matches[0];',
-    'const userMessageId=user.getAttribute("data-message-id")||null;',
+    'const userMessageId=user.messageId||null;',
     'const idx=messages.indexOf(user);',
     'let baselineAssistantMessageId=null;',
-    'for(let i=idx-1;i>=0;i-=1){if(messages[i].getAttribute("data-message-author-role")==="assistant"){baselineAssistantMessageId=messages[i].getAttribute("data-message-id")||null;break;}}',
+    'for(let i=idx-1;i>=0;i-=1){if(messages[i].role==="assistant"){baselineAssistantMessageId=messages[i].messageId||null;break;}}',
     'return {ok:Boolean(userMessageId),recovered:true,userMessageId,baselineAssistantMessageId,url:location.href};',
     '})()',
   ].join('\n');
@@ -1449,24 +1446,25 @@ async function inspectMissionExecution(
     'const statusText = [...document.querySelectorAll("[role=status],[aria-live],[data-state=running]")].filter(visible).map(n=>String(n.innerText||n.textContent||"")).join(" ");',
     'const activityTextObserved = /pensando|thinking|ferramenta chamada|tool called|tool use|analisando|working|processing|searching|pesquisando/i.test(statusText);',
     'const activeExecution = Boolean(stopControl || busyObserved || activityTextObserved);',
-    'const allMessages=[...document.querySelectorAll("[data-message-author-role]")];',
+    'const observeTurnNodes=' + observeTurnNodes.toString() + ';',
+    'const allMessages=observeTurnNodes(document);',
     'let userAnchorFound = userMessageId == null;',
     'let assistantAfterUser = null;',
     'if (userMessageId) {',
-    '  const userIndex=allMessages.findIndex(n=>n.getAttribute("data-message-author-role")==="user" && n.getAttribute("data-message-id")===userMessageId);',
+    '  const userIndex=allMessages.findIndex(n=>n.role==="user" && n.messageId===userMessageId);',
     '  userAnchorFound=userIndex>=0;',
-    '  if (userAnchorFound) { for (let i=userIndex+1;i<allMessages.length;i+=1) { const role=allMessages[i].getAttribute("data-message-author-role"); if (role==="user") break; if (role==="assistant") { assistantAfterUser=allMessages[i]; break; } } }',
+    '  if (userAnchorFound) { for (let i=userIndex+1;i<allMessages.length;i+=1) { const role=allMessages[i].role; if (role==="user") break; if (role==="assistant") { assistantAfterUser=allMessages[i]; break; } } }',
     '} else if (expectedAssistantMessageId) {',
-    '  assistantAfterUser=allMessages.find(n=>n.getAttribute("data-message-author-role")==="assistant" && n.getAttribute("data-message-id")===expectedAssistantMessageId) || null;',
+    '  assistantAfterUser=allMessages.find(n=>n.role==="assistant" && n.messageId===expectedAssistantMessageId) || null;',
     '}',
-    'const observedAssistantMessageId=assistantAfterUser?.getAttribute("data-message-id")||null;',
-    'const assistantText=String(assistantAfterUser?.innerText||assistantAfterUser?.textContent||"").trim();',
+    'const observedAssistantMessageId=assistantAfterUser?.messageId||null;',
+    'const assistantText=String(assistantAfterUser?.text||"").trim();',
     'const lateResultObserved=Boolean(observedAssistantMessageId && assistantText);',
-    'const targetUser=userMessageId ? allMessages.find(n=>n.getAttribute("data-message-author-role")==="user" && n.getAttribute("data-message-id")===userMessageId) : null;',
-    'const nextUser=targetUser ? allMessages.slice(allMessages.indexOf(targetUser)+1).find(n=>n.getAttribute("data-message-author-role")==="user") : null;',
-    'const turns=[...document.querySelectorAll("section[data-testid^=conversation-turn-]")];',
-    'const startTurn=targetUser?.closest("section[data-testid^=conversation-turn-]")||null;',
-    'const endTurn=nextUser?.closest("section[data-testid^=conversation-turn-]")||null;',
+    'const targetUser=userMessageId ? allMessages.find(n=>n.role==="user" && n.messageId===userMessageId) : null;',
+    'const nextUser=targetUser ? allMessages.slice(allMessages.indexOf(targetUser)+1).find(n=>n.role==="user") : null;',
+    'const turns=[...document.querySelectorAll("section[data-testid^=conversation-turn-], [data-turn-key]")];',
+    'const startTurn=targetUser?.turnNode||null;',
+    'const endTurn=nextUser?.turnNode||null;',
     'const startIdx=startTurn ? turns.indexOf(startTurn) : -1;',
     'const endIdx=endTurn ? turns.indexOf(endTurn) : turns.length;',
     'const executionText=startIdx>=0 ? turns.slice(startIdx+1,endIdx).map(n=>String(n.innerText||n.textContent||"")).join(" ") : "";',
@@ -1539,8 +1537,10 @@ async function cancelAssistantGeneration(
       };
       const expectedUserMessageId = ${JSON.stringify(expectedUserMessageId)};
       if (expectedUserMessageId) {
-        const userMessages = [...document.querySelectorAll('[data-message-author-role="user"]')];
-        const lastUserMessageId = userMessages.at(-1)?.getAttribute('data-message-id') || null;
+        const observeTurnNodes = ${observeTurnNodes.toString()};
+        const observeTurns = ${observeTurns.toString()};
+        const userMessages = observeTurns(document).filter(turn => turn.role === 'user');
+        const lastUserMessageId = userMessages.at(-1)?.messageId || null;
         if (lastUserMessageId !== expectedUserMessageId) {
           return {
             ok:false,

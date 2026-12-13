@@ -37,7 +37,8 @@ test('agent session delivery requires conversation identity and matching user tu
 
 test('agent session delivery probe anchors on user-turn DOM, not document body', () => {
   const script = buildAgentSessionDeliveryProbe('session-123');
-  assert.ok(script.includes('[data-message-author-role="user"]'));
+  assert.ok(script.includes('[data-content-search-unit-key]'));
+  assert.ok(script.includes('[data-message-author-role]'));
   assert.ok(script.includes(AGENT_SESSION_MARKER));
   assert.equal(script.includes('document.body'), false);
 });

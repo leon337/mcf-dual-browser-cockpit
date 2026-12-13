@@ -27,8 +27,8 @@ test('observeTurns reads legacy author-role DOM', () => {
     ],
   });
   assert.deepEqual(observeTurns(doc), [
-    { role: 'user', text: 'oi', messageId: 'u1' },
-    { role: 'assistant', text: 'olá', messageId: 'a1' },
+    { role: 'user', text: 'oi', messageId: 'u1', turnKey: null },
+    { role: 'assistant', text: 'olá', messageId: 'a1', turnKey: null },
   ]);
 });
 
@@ -67,4 +67,48 @@ test('observeTurns reads 2026 modern unit DOM without author roles', () => {
   assert.equal(turns[1].role, 'assistant');
   assert.equal(turns[1].messageId, 'a1');
   assert.match(turns[1].text, /MCF_AGENT_READY/);
+});
+
+test('observeTurns modern DOM resolves ancestor ids and strips UI chrome', async () => {
+  const { observeTurns, observeUserTurns } = await import('../src/main/message-dom.mjs');
+  const turnNode = {
+    getAttribute: name => (name === 'data-turn-key' ? 'turn1' : null),
+  };
+  const unit = ({ key, text, ids = null, accepted = null }) => ({
+    innerText: text,
+    getAttribute: name => (name === 'data-content-search-unit-key' ? key : null),
+    closest: selector => {
+      if (selector === '[data-chatgpt-search-message-ids]') {
+        return ids ? { getAttribute: () => ids } : null;
+      }
+      if (selector === '[data-accepted-prompt-id]') {
+        return accepted ? { getAttribute: () => accepted } : null;
+      }
+      if (selector === '[data-turn-key]') return turnNode;
+      return null;
+    },
+  });
+  const doc = {
+    querySelectorAll: selector => {
+      if (selector === '[data-message-author-role]') return [];
+      if (selector === '[data-content-search-unit-key]') {
+        return [
+          unit({ key: 'turn1:0:user', text: 'missão longa\nMostrar mais', accepted: 'u1' }),
+          unit({ key: 'turn1:2:assistant', text: 'ChatGPT disse:\n\nresultado', ids: 'a1 a1' }),
+        ];
+      }
+      if (selector === '[data-user-message-bubble]') {
+        return [{ innerText: 'missão longa\nMostrar mais', getAttribute: () => null, closest: () => null }];
+      }
+      return [];
+    },
+  };
+  const turns = observeTurns(doc);
+  assert.equal(turns[0].messageId, 'u1');
+  assert.equal(turns[0].text, 'missão longa');
+  assert.equal(turns[0].turnKey, 'turn1');
+  assert.equal(turns[1].messageId, 'a1');
+  assert.equal(turns[1].text, 'resultado');
+  const observed = observeUserTurns(doc, 'chat');
+  assert.equal(observed.lastUserText, 'missão longa');
 });

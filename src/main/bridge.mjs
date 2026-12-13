@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { LiveAgentEventBus } from './live-agent-events.mjs';
 import { isGenerationStopControl } from './generation-control.mjs';
-import { observeUserTurns, verifyUserTurnDelivery, sampleGenerationDOM, GenerationStallTracker } from './message-dom.mjs';
+import { observeUserTurns, observeTurns, observeTurnNodes, verifyUserTurnDelivery, sampleGenerationDOM, GenerationStallTracker } from './message-dom.mjs';
 import { buildRuntimeDiscovery } from './runtime-discovery.mjs';
 import { buildControlCatalog } from './control-catalog.mjs';
 import { AUTH_PROBE_SCRIPT, classifyAuthSurface } from './auth-detector.mjs';
@@ -878,13 +878,15 @@ export class LocalAgentBridge {
       };
       const observe = ${observeUserTurns.toString()};
       const observation = observe(document, ${JSON.stringify(domPane)});
-      const assistantMessages = [...document.querySelectorAll('[data-message-author-role="assistant"]')];
+      const observeTurnNodes = ${observeTurnNodes.toString()};
+      const observeTurns = ${observeTurns.toString()};
+      const assistantMessages = observeTurns(document).filter(turn => turn.role === 'assistant');
       const baseline = {
         url: location.href,
         userMessageCount: observation.userMessageCount,
         lastUserMessageId: observation.lastUserMessageId,
         lastUserSignature: observation.lastUserSignature,
-        lastAssistantMessageId: assistantMessages.at(-1)?.getAttribute('data-message-id') || null,
+        lastAssistantMessageId: assistantMessages.at(-1)?.messageId || null,
       };
       const findComposer = () => document.querySelector('#prompt-textarea')
         || document.querySelector('textarea')
@@ -1130,8 +1132,10 @@ export class LocalAgentBridge {
         const text = composer ? String(composer.innerText || composer.value || '').trim() : '';
         const url = location.href;
         const observation = observe(document, domPane);
-        const assistantMessages = [...document.querySelectorAll('[data-message-author-role="assistant"]')];
-        const lastAssistantMessageId = assistantMessages.at(-1)?.getAttribute('data-message-id') || null;
+        const observeTurnNodes = ${observeTurnNodes.toString()};
+        const observeTurns = ${observeTurns.toString()};
+        const assistantMessages = observeTurns(document).filter(turn => turn.role === 'assistant');
+        const lastAssistantMessageId = assistantMessages.at(-1)?.messageId || null;
         const composerCleared = !composer || text.length === 0;
         const check = verify({
           pane: domPane,

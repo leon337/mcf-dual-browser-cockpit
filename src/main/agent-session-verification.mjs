@@ -1,3 +1,5 @@
+import { observeTurns, observeTurnNodes } from './message-dom.mjs';
+
 export const AGENT_SESSION_MARKER = '[MCF AGENT SESSION]';
 
 export function buildAgentSessionDeliveryProbe(sessionId) {
@@ -13,9 +15,11 @@ export function buildAgentSessionDeliveryProbe(sessionId) {
     const composerText = composer
       ? String(composer.innerText || composer.value || composer.textContent || '')
       : '';
-    const userMessages = [...document.querySelectorAll('[data-message-author-role="user"]')];
-    const matchingUserTurns = userMessages.filter(node => {
-      const text = String(node.innerText || node.textContent || '');
+    const observeTurnNodes = ${observeTurnNodes.toString()};
+    const observeTurns = ${observeTurns.toString()};
+    const userMessages = observeTurns(document).filter(turn => turn.role === 'user');
+    const matchingUserTurns = userMessages.filter(turn => {
+      const text = String(turn.text || '');
       return text.includes(marker) && text.includes(sessionId);
     });
     const conversationId = location.pathname.match(/\\/c\\/([^/]+)/)?.[1] ?? null;
@@ -28,7 +32,7 @@ export function buildAgentSessionDeliveryProbe(sessionId) {
       composerContainsBootstrap: composerText.includes(marker) || composerText.includes(sessionId),
       userTurnCount: userMessages.length,
       matchingUserTurnCount: matchingUserTurns.length,
-      userMessageId: matchingUserTurns.at(-1)?.getAttribute('data-message-id') || null,
+      userMessageId: matchingUserTurns.at(-1)?.messageId || null,
     };
   })()`;
 }
