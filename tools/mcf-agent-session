@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""mcf-agent-session — canonical MCF agent session broker.
+
+Recreated 2026-12-13 for the MCF Multi-Chat Cockpit
+(mcf-dual-browser-cockpit), which shells out to this tool for the
+pane-agent identity runtime and independent Agent Sessions.
+
+Contract (all output is a single JSON object on stdout):
+
+  list
+      -> {"ok": true, "agents": [{agentId, displayName, role,
+           contractRef, contractDigest}, ...]}
+      Agents come from the canonical registry table in
+      <MCF_REPO_PATH>/docs/agentes/README.md; contractDigest is the
+      SHA-256 of the agent contract file bytes.
+
+  create --agent <name> --surface <surface> [--mission <id>]
+         [--objective <text>]
+      -> session record (see below), persisted.
+
+  show --session <sessionId>
+      -> session record.
+
+  mark-open --session <sessionId> [--chat-url <url>]
+      -> session record with surfaceState OPEN.
+
+  mark-failed --session <sessionId> --error <message>
+      -> session record with surfaceState FAILED.
+
+  list-sessions [--limit <n>]
+      -> {"ok": true, "sessions": [session record, ...]} newest first.
+
+Session record fields: sessionId, traceId, missionId, objective,
+agentId, displayName, role, contractRef, contractDigest, surface,
+surfaceState, chatUrl, bootstrap, bootstrapError, createdAt, updatedAt.
+
+Environment:
+  MCF_REPO_PATH            canonical MCF repo (default:
+                           ~/Projetos/multiagent-collaboration-framework)
+  MCF_AGENT_SESSION_STATE  state file (default:
+                           ~/.local/state/mcf-agent-session/sessions.json)
+
+Fail-closed: unknown agent, missing registry or missing contract file
+exit non-zero with {"ok": false, "error": "..."} on stdout.
+"""
+
+import hashlib
+import json
+import os
+import re
+import sys
+import unicodedata
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCHEMA = "mcf-agent-session/v1"
+REGISTRY_REL = Path("docs/agentes/README.md")
+ROW_RE = re.compile(
+    r"^\|\s*\d+\s*\|\s*(?P<name>[^|]+?)\s*\|\s*(?P<role>[^|]+?)\s*\|"
+    r"\s*\[`(?P<file>[^`]+)`\]\([^)]*\)\s*\|",
+    re.MULTILINE,
+)
+
+
+def fail(error, **extra):
+    print(json.dumps({"ok": False, "error": error, **extra}, ensure_ascii=False))
+    return 1
+
+
+def emit(payload):
+    print(json.dumps(payload, ensure_ascii=False))
+    return 0
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def repo_path():
+    configured = os.environ.get("MCF_REPO_PATH", "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    return Path.home() / "Projetos" / "multiagent-collaboration-framework"
+
+
+def state_path():
+    configured = os.environ.get("MCF_AGENT_SESSION_STATE", "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    return Path.home() / ".local" / "state" / "mcf-agent-session" / "sessions.json"
+
+
+def normalize(value):
+    text = unicodedata.normalize("NFD", str(value or "").strip().lower())
+    return "".join(ch for ch in text if not unicodedata.combining(ch))
+
+
+def load_agents():
+    """Return (agents, error). Agents carry live contract digests."""
+    repo = repo_path()
+    registry = repo / REGISTRY_REL
+    if not registry.is_file():
+        return None, "mcf_agent_registry_missing"
+    text = registry.read_text(encoding="utf-8")
+    agents = []
+    seen = set()
+    for match in ROW_RE.finditer(text):
+        name = match.group("name").strip()
+        role = match.group("role").strip()
+        filename = match.group("file").strip()
+        contract_ref = f"docs/agentes/{filename}"
+        contract_file = repo / contract_ref
+        if not contract_file.is_file():
+            return None, f"mcf_agent_contract_missing:{contract_ref}"
+        digest = hashlib.sha256(contract_file.read_bytes()).hexdigest()
+        key = normalize(name)
+        if key in seen:
+            return None, f"mcf_agent_registry_duplicate:{name}"
+        seen.add(key)
+        agents.append(
+            {
+                "agentId": name,
+                "displayName": name,
+                "role": role,
+                "contractRef": contract_ref,
+                "contractDigest": digest,
+            }
+        )
+    if not agents:
+        return None, "mcf_agent_registry_empty"
+    return agents, None
+
+
+def find_agent(agents, requested):
+    needle = normalize(requested)
+    if needle == "sophia":
+        needle = "sofia"
+    if needle == "emilly":
+        needle = "emily"
+    for agent in agents:
+        if normalize(agent["agentId"]) == needle:
+            return agent
+    return None
+
+
+def load_state():
+    path = state_path()
+    if not path.is_file():
+        return {"schema": SCHEMA, "sessions": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("sessions"), dict):
+        return None
+    return data
+
+
+def save_state(state):
+    path = state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def build_bootstrap(session):
+    lines = [
+        "[MCF AGENT SESSION]",
+        f"schema: {SCHEMA}",
+        f"agent_id: {session['agentId']}",
+        f"role: {session['role']}",
+        f"session_id: {session['sessionId']}",
+        f"trace_id: {session['traceId']}",
+        f"contract_ref: {session['contractRef']}",
+        f"contract_sha256: {session['contractDigest']}",
+        f"surface: {session['surface']}",
+    ]
+    if session.get("missionId"):
+        lines.append(f"mission_id: {session['missionId']}")
+    if session.get("objective"):
+        lines.append(f"objective: {session['objective']}")
+    lines += [
+        "",
+        "You are operating as the canonical MCF agent above, bound to its",
+        "contract. LEANDRO remains final human authority. MESTRE remains",
+        "the orchestrator. Do not expand authority, capabilities, or",
+        "evidence beyond the canonical contract.",
+        "",
+        "[MCF HANDSHAKE REQUIRED]",
+        "Reply with this exact marker on one line:",
+        f"MCF_AGENT_READY agent_id={session['agentId']} session_id={session['sessionId']}",
+    ]
+    return "\n".join(lines)
+
+
+def parse_args(argv):
+    """Tiny --flag value parser; returns (positionals, flags)."""
+    positionals = []
+    flags = {}
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg.startswith("--") and i + 1 < len(argv):
+            flags[arg[2:]] = argv[i + 1]
+            i += 2
+        else:
+            positionals.append(arg)
+            i += 1
+    return positionals, flags
+
+
+def main(argv):
+    if not argv:
+        return fail("mcf_agent_session_command_required")
+    command, flags = parse_args(argv[1:])
+    command = argv[0]
+
+    if command == "list":
+        agents, error = load_agents()
+        if error:
+            return fail(error)
+        return emit({"ok": True, "agents": agents})
+
+    if command == "create":
+        requested = flags.get("agent", "").strip()
+        surface = flags.get("surface", "").strip()
+        if not requested:
+            return fail("mcf_agent_required")
+        if not surface:
+            return fail("mcf_agent_surface_required")
+        agents, error = load_agents()
+        if error:
+            return fail(error)
+        agent = find_agent(agents, requested)
+        if agent is None:
+            return fail("mcf_agent_unknown", agent=requested)
+        state = load_state()
+        if state is None:
+            return fail("mcf_agent_session_state_invalid")
+        stamp = now_iso()
+        session = {
+            "sessionId": str(uuid.uuid4()),
+            "traceId": str(uuid.uuid4()),
+            "missionId": flags.get("mission") or None,
+            "objective": flags.get("objective") or None,
+            "agentId": agent["agentId"],
+            "displayName": agent["displayName"],
+            "role": agent["role"],
+            "contractRef": agent["contractRef"],
+            "contractDigest": agent["contractDigest"],
+            "surface": surface,
+            "surfaceState": "CREATED",
+            "chatUrl": None,
+            "bootstrapError": None,
+            "createdAt": stamp,
+            "updatedAt": stamp,
+        }
+        session["bootstrap"] = build_bootstrap(session)
+        state["sessions"][session["sessionId"]] = session
+        save_state(state)
+        return emit({"ok": True, **session})
+
+    if command in ("show", "mark-open", "mark-failed"):
+        session_id = flags.get("session", "").strip()
+        if not session_id:
+            return fail("mcf_agent_session_required")
+        state = load_state()
+        if state is None:
+            return fail("mcf_agent_session_state_invalid")
+        session = state["sessions"].get(session_id)
+        if session is None:
+            return fail("mcf_agent_session_not_found", sessionId=session_id)
+        if command == "mark-open":
+            session["surfaceState"] = "OPEN"
+            if flags.get("chat-url"):
+                session["chatUrl"] = flags["chat-url"]
+            session["bootstrapError"] = None
+            session["updatedAt"] = now_iso()
+            save_state(state)
+        elif command == "mark-failed":
+            session["surfaceState"] = "FAILED"
+            session["bootstrapError"] = (flags.get("error") or "agent_session_failed")[:500]
+            session["updatedAt"] = now_iso()
+            save_state(state)
+        return emit({"ok": True, **session})
+
+    if command == "list-sessions":
+        state = load_state()
+        if state is None:
+            return fail("mcf_agent_session_state_invalid")
+        try:
+            limit = max(1, int(flags.get("limit", "100")))
+        except ValueError:
+            return fail("mcf_agent_session_limit_invalid")
+        sessions = sorted(
+            state["sessions"].values(),
+            key=lambda item: item.get("createdAt") or "",
+            reverse=True,
+        )[:limit]
+        return emit({"ok": True, "sessions": sessions})
+
+    return fail("mcf_agent_session_unknown_command", command=command)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
