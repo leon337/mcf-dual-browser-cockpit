@@ -9,6 +9,7 @@ import { isGenerationStopControl } from './generation-control.mjs';
 import { observeUserTurns, verifyUserTurnDelivery, sampleGenerationDOM, GenerationStallTracker } from './message-dom.mjs';
 import { buildRuntimeDiscovery } from './runtime-discovery.mjs';
 import { buildControlCatalog } from './control-catalog.mjs';
+import { AUTH_PROBE_SCRIPT, classifyAuthSurface } from './auth-detector.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -239,6 +240,7 @@ export class LocalAgentBridge {
     closePane = null,
     focusPane = null,
     getStageState = null,
+    inspectPaneAuth = null,
     onAgentPaneActivity = null,
     captureDir,
     instanceId = 'principal',
@@ -274,6 +276,7 @@ export class LocalAgentBridge {
     this.closePane = typeof closePane === 'function' ? closePane : null;
     this.focusPane = typeof focusPane === 'function' ? focusPane : null;
     this.getStageState = typeof getStageState === 'function' ? getStageState : null;
+    this.inspectPaneAuth = typeof inspectPaneAuth === 'function' ? inspectPaneAuth : null;
     this.onAgentPaneActivity = typeof onAgentPaneActivity === 'function' ? onAgentPaneActivity : null;
     this.captureDir = captureDir;
     this.instanceId = instanceId;
@@ -1408,6 +1411,53 @@ export class LocalAgentBridge {
         const panes = typeof this.listPanes === 'function' ? this.listPanes() : [];
         const stage = typeof this.getStageState === 'function' ? this.getStageState() : {};
         return json(res, 200, { ok: true, instanceId: this.instanceId, ...stage, panes });
+      }
+
+      if (req.method === 'GET' && requestUrl.pathname === '/v1/auth-status') {
+        const requested = requestUrl.searchParams.get('pane');
+        const inspectSingle = async (paneId) => {
+          if (typeof this.inspectPaneAuth === 'function') {
+            return this.inspectPaneAuth(paneId);
+          }
+          const wc = this.getPaneWebContents?.(paneId);
+          if (!wc || wc.isDestroyed?.()) {
+            return classifyAuthSurface({ url: '', title: '' });
+          }
+          let probe = { url: wc.getURL?.() || '', title: wc.getTitle?.() || '' };
+          try {
+            const evaluated = await wc.executeJavaScript?.(AUTH_PROBE_SCRIPT, true);
+            if (evaluated && typeof evaluated === 'object') probe = evaluated;
+          } catch {}
+          return classifyAuthSurface(probe);
+        };
+
+        if (requested && requested.toLowerCase() !== 'all') {
+          const target = this.#automationTarget(requested);
+          if (!target.ok) {
+            return json(res, target.status, {
+              ok: false,
+              error: target.error,
+              ...(target.pane ? { pane: target.pane } : {}),
+            });
+          }
+          const auth = await inspectSingle(target.pane);
+          return json(res, 200, { ok: true, instanceId: this.instanceId, pane: target.pane, auth });
+        }
+
+        const paneInventory = typeof this.listPanes === 'function'
+          ? this.listPanes()
+          : ['chat', 'workspace'].map(pane => ({ id: pane, pane }));
+        const panes = await Promise.all(paneInventory.map(async (entry) => {
+          const paneId = String(entry?.id || entry?.pane || '');
+          const auth = await inspectSingle(paneId);
+          return {
+            pane: paneId,
+            label: entry?.label || null,
+            provider: entry?.provider || this.getPaneProvider?.(paneId) || null,
+            ...auth,
+          };
+        }));
+        return json(res, 200, { ok: true, instanceId: this.instanceId, panes });
       }
 
       if (req.method === 'POST') {

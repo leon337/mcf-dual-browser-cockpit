@@ -149,6 +149,7 @@ function buildPaneShell(pane, isPinned) {
   shell.dataset.provider = pane.provider;
   shell.dataset.profileId = pane.profileId;
   if (agentActivePaneId === pane.id) shell.classList.add('agent-active');
+  if (pane.requiresAuth) shell.classList.add('auth-required');
 
   const toolbar = element('div', 'pane-toolbar');
   const meta = element('div', 'pane-meta');
@@ -160,6 +161,10 @@ function buildPaneShell(pane, isPinned) {
   if (agentActivePaneId === pane.id) {
     meta.append(element('span', 'agent-live-pill', 'AGENTE'));
   }
+  const authPill = element('span', `auth-required-pill ${pane.requiresAuth ? '' : 'hidden'}`, 'LOGIN');
+  authPill.dataset.authPillFor = pane.id;
+  authPill.title = 'Tela de login detectada neste painel';
+  meta.append(authPill);
   const loading = element('span', 'loading-label idle', pane.loading ? 'carregando…' : 'pronto');
   loading.dataset.loadingFor = pane.id;
   meta.append(loading);
@@ -267,12 +272,15 @@ function renderPaneGrid(panes, stageMeta = null) {
     const pane = paneMap.get(id);
     const isVisible = visibleStageIds.includes(id);
     const isAgent = agentActivePaneId === id;
-    const tab = element('div', `stage-tab ${isVisible ? 'visible' : ''} ${isAgent ? 'agent-active' : ''}`);
+    const isAuth = Boolean(pane.requiresAuth || states[id]?.requiresAuth);
+    const tab = element('div', `stage-tab ${isVisible ? 'visible' : ''} ${isAgent ? 'agent-active' : ''} ${isAuth ? 'auth-required' : ''}`);
     tab.dataset.focusPane = id;
     tab.title = `${pane.label || id}${pane.url ? ' · ' + pane.url : ''}`;
-    const dot = element('span', `dot ${isAgent ? 'ok' : isVisible ? 'warn' : ''}`);
+    const dot = element('span', `dot ${isAgent ? 'ok' : isAuth ? 'warn' : isVisible ? 'warn' : ''}`);
     const lbl = element('span', 'stage-tab-label', pane.label || id);
-    tab.append(dot, lbl);
+    const tabAuth = element('span', `stage-tab-auth ${isAuth ? '' : 'hidden'}`, 'LOGIN');
+    tabAuth.dataset.tabAuthFor = id;
+    tab.append(dot, lbl, tabAuth);
     if (!['chat', 'workspace'].includes(id)) {
       const closeBtn = element('button', 'stage-tab-close', '×');
       closeBtn.type = 'button';
@@ -297,8 +305,15 @@ function renderPaneGrid(panes, stageMeta = null) {
 
 function renderState(pane, state, refresh = true) {
   states[pane] = state;
+  const requiresAuth = Boolean(state?.requiresAuth);
   const shell = [...cockpitWorkspace.querySelectorAll('[data-pane-shell]')].find(item => item.dataset.paneShell === pane);
   if (shell) {
+    shell.classList.toggle('auth-required', requiresAuth);
+    const authPill = shell.querySelector(`[data-auth-pill-for="${pane}"]`);
+    if (authPill) {
+      authPill.classList.toggle('hidden', !requiresAuth);
+      authPill.title = state?.authStage ? `Tela de login detectada (${state.authStage})` : 'Tela de login detectada';
+    }
     const loading = shell.querySelector(`[data-loading-for="${pane}"]`);
     if (loading) {
       loading.textContent = state.loading ? 'carregando…' : 'pronto';
@@ -310,6 +325,12 @@ function renderState(pane, state, refresh = true) {
     if (title && state.title && !paneList.find(item => item.id === pane)?.label) title.textContent = state.title;
     shell.querySelectorAll(`[data-pane="${pane}"][data-action="back"]`).forEach(btn => btn.disabled = !state.canGoBack);
     shell.querySelectorAll(`[data-pane="${pane}"][data-action="forward"]`).forEach(btn => btn.disabled = !state.canGoForward);
+  }
+  const stageTab = stageTabs?.querySelector?.(`[data-focus-pane="${pane}"]`);
+  if (stageTab) {
+    stageTab.classList.toggle('auth-required', requiresAuth);
+    const tabAuth = stageTab.querySelector(`[data-tab-auth-for="${pane}"]`);
+    if (tabAuth) tabAuth.classList.toggle('hidden', !requiresAuth);
   }
   if (refresh && controlOpen) scheduleSnapshotRefresh();
 }

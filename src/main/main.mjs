@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { PaneRegistry, MAX_PANES_PER_INSTANCE, SUPPORTED_PROVIDERS, SHARED_WORKSPACE_PARTITION } from './pane-registry.mjs';
 import { normalizeStageMode, stageSlotCapacity } from './pane-layout.mjs';
 import { applyPaneViewBounds } from './pane-view-bounds.mjs';
+import { AUTH_PROBE_SCRIPT, classifyAuthSurface } from './auth-detector.mjs';
 import {
   releaseClosedWindowPaneResources,
   reopenAfterWindowTeardown,
@@ -57,6 +58,9 @@ let windowTeardown = Promise.resolve();
 let chatView = null;
 let workspaceView = null;
 let workspaceAuxWindow = null;
+const paneAuxWindows = new Map();
+const paneAuthStates = new Map();
+const paneAuthTimers = new Map();
 const agentSessionWindows = new Map();
 const agentSessionRuntime = new Map();
 // Stable persistent partitions keep browser cookies and site storage within this
@@ -111,12 +115,15 @@ function normalizeNavigation(input) {
 function safeState(key, wc) {
   const history = wc.navigationHistory;
   const fallback = viewState[key] ?? { url: '', title: key, loading: false, canGoBack: false, canGoForward: false };
+  const auth = paneAuthStates.get(key);
   return {
     url: wc.getURL() || fallback.url,
     title: wc.getTitle() || fallback.title,
     loading: wc.isLoading(),
     canGoBack: history.canGoBack(),
     canGoForward: history.canGoForward(),
+    requiresAuth: Boolean(auth?.requiresAuth),
+    authStage: auth?.stage || 'authenticated',
   };
 }
 
@@ -318,6 +325,84 @@ function configureSession(partition, { chat = false, provider = 'browser', works
   return ses;
 }
 
+async function inspectPaneAuth(paneId) {
+  const id = paneRegistry.resolveId(paneId) || paneId;
+  const wc = getPane(id);
+  if (!wc || wc.isDestroyed()) {
+    return {
+      requiresAuth: false,
+      stage: 'unavailable',
+      providerHint: null,
+      url: null,
+      title: '',
+      loginOptions: [],
+      accounts: [],
+      hasPasswordField: false,
+      hasEmailOrUsernameField: false,
+      hasCaptchaOr2FA: false,
+      popupTarget: null,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
+  let mainProbe = { url: wc.getURL(), title: wc.getTitle() };
+  try {
+    const probed = await wc.executeJavaScript(AUTH_PROBE_SCRIPT, true);
+    if (probed && typeof probed === 'object') mainProbe = probed;
+  } catch {}
+
+  const popups = [];
+  const auxSet = paneAuxWindows.get(id);
+  if (auxSet) {
+    for (const win of auxSet) {
+      if (!win || win.isDestroyed() || !win.webContents || win.webContents.isDestroyed()) continue;
+      let popupProbe = { url: win.webContents.getURL(), title: win.webContents.getTitle() };
+      try {
+        const probed = await win.webContents.executeJavaScript(AUTH_PROBE_SCRIPT, true);
+        if (probed && typeof probed === 'object') popupProbe = probed;
+      } catch {}
+      popups.push(popupProbe);
+    }
+  }
+
+  return classifyAuthSurface({ ...mainProbe, popups });
+}
+
+async function refreshPaneAuthState(key) {
+  const wc = getPane(key);
+  if (!wc || wc.isDestroyed()) return null;
+  const previous = paneAuthStates.get(key);
+  const next = await inspectPaneAuth(key);
+  paneAuthStates.set(key, next);
+  emitState(key, wc);
+
+  const becameAuthRequired = next.requiresAuth && (!previous?.requiresAuth || previous?.stage !== next.stage);
+  if (becameAuthRequired) {
+    bridge?.publishLiveEvent({
+      type: 'AUTH_REQUIRED',
+      source: 'AuthDetector',
+      authority: 'observational',
+      pane: key,
+      auth: next,
+    });
+    emitBridgeEvent({
+      level: 'warn',
+      message: `${key}: tela de login detectada (${next.stage})`,
+    });
+  }
+  return next;
+}
+
+function schedulePaneAuthCheck(key, delay = 350) {
+  const existing = paneAuthTimers.get(key);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    paneAuthTimers.delete(key);
+    refreshPaneAuthState(key).catch(() => {});
+  }, delay);
+  paneAuthTimers.set(key, timer);
+}
+
 function secureWebContents(key, view, partition) {
   const wc = view.webContents;
   wc.setAudioMuted(false);
@@ -347,26 +432,45 @@ function secureWebContents(key, view, partition) {
     };
   });
 
-  if (key === 'workspace') {
-    wc.on('did-create-window', (childWindow) => {
+  wc.on('did-create-window', (childWindow) => {
+    let auxSet = paneAuxWindows.get(key);
+    if (!auxSet) {
+      auxSet = new Set();
+      paneAuxWindows.set(key, auxSet);
+    }
+    auxSet.add(childWindow);
+    childWindow.webContents.setAudioMuted(false);
+
+    if (key === 'workspace') {
       workspaceAuxWindow = childWindow;
-      childWindow.webContents.setAudioMuted(false);
       emitBridgeEvent({
         level: 'info',
         message: 'Workspace auxiliar detectado: ' + (childWindow.webContents.getTitle() || 'janela web'),
       });
-      childWindow.webContents.on('page-title-updated', () => {
+    }
+
+    childWindow.webContents.on('did-finish-load', () => schedulePaneAuthCheck(key, 250));
+    childWindow.webContents.on('did-navigate', () => schedulePaneAuthCheck(key, 250));
+    childWindow.webContents.on('page-title-updated', () => {
+      if (key === 'workspace') {
         emitBridgeEvent({
           level: 'info',
           message: 'Workspace auxiliar: ' + (childWindow.webContents.getTitle() || 'janela web'),
         });
-      });
-      childWindow.on('closed', () => {
-        if (workspaceAuxWindow === childWindow) workspaceAuxWindow = null;
-        emitBridgeEvent({ level: 'info', message: 'Workspace auxiliar fechado.' });
-      });
+      }
+      schedulePaneAuthCheck(key, 300);
     });
-  }
+    childWindow.on('closed', () => {
+      auxSet.delete(childWindow);
+      if (auxSet.size === 0) paneAuxWindows.delete(key);
+      if (key === 'workspace' && workspaceAuxWindow === childWindow) {
+        workspaceAuxWindow = null;
+        emitBridgeEvent({ level: 'info', message: 'Workspace auxiliar fechado.' });
+      }
+      schedulePaneAuthCheck(key, 350);
+    });
+    schedulePaneAuthCheck(key, 350);
+  });
 
   wc.on('will-navigate', (event, url) => {
     try {
@@ -418,9 +522,15 @@ function secureWebContents(key, view, partition) {
         isInPlace: eventName === 'did-navigate-in-page',
         isMainFrame: eventName === 'did-navigate-in-page' ? Boolean(navigationArg) : true,
       });
-      if (eventName !== 'did-start-loading') scheduleRuntimeStatePersist();
+      if (eventName !== 'did-start-loading') {
+        scheduleRuntimeStatePersist();
+        schedulePaneAuthCheck(key, 350);
+      }
     });
   }
+  wc.on('did-finish-load', () => {
+    schedulePaneAuthCheck(key, 350);
+  });
   wc.on('page-title-updated', (_event, title) => {
     emitState(key, wc);
     publishNavigationEvent('PAGE_TITLE_UPDATED', { title: String(title || wc.getTitle() || '').slice(0, 300) });
@@ -2118,6 +2228,7 @@ function createWindow() {
     closePane: closeAdditionalPane,
     focusPane: focusStagePane,
     getStageState,
+    inspectPaneAuth,
     onAgentPaneActivity: notifyAgentPaneActivity,
     captureDir,
     instanceId: instance.id,
@@ -2259,6 +2370,10 @@ function createWindow() {
     chatView = null;
     workspaceView = null;
     workspaceAuxWindow = null;
+    for (const timer of paneAuthTimers.values()) clearTimeout(timer);
+    paneAuthTimers.clear();
+    paneAuthStates.clear();
+    paneAuxWindows.clear();
     const closingAgentSessionWindows = [...agentSessionWindows.values()];
     agentSessionWindows.clear();
     mainWindow = null;
@@ -2444,6 +2559,17 @@ function closeAdditionalPane(paneId) {
   paneViews.delete(id);
   paneRegistry.unregister(id);
   delete viewState[id];
+  const authTimer = paneAuthTimers.get(id);
+  if (authTimer) clearTimeout(authTimer);
+  paneAuthTimers.delete(id);
+  paneAuthStates.delete(id);
+  const auxSet = paneAuxWindows.get(id);
+  if (auxSet) {
+    for (const win of auxSet) {
+      try { if (win && !win.isDestroyed()) win.close(); } catch {}
+    }
+    paneAuxWindows.delete(id);
+  }
   stagePaneOrder = stagePaneOrder.filter(item => item !== id);
   if (pinnedPaneId === id) pinnedPaneId = 'chat';
   if (maximizedPaneId === id) maximizedPaneId = null;

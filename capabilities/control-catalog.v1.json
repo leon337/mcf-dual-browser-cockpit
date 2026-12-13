@@ -717,6 +717,13 @@
       "constraints": "read-only; no auto dispatch"
     },
     {
+      "method": "GET",
+      "path": "/v1/auth-status",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; detects login/OAuth/2FA surfaces without exposing credentials"
+    },
+    {
       "method": "POST",
       "path": "/v1/capture",
       "authorization": "ephemeral bearer token + instance header",

@@ -763,6 +763,33 @@ body.control-mode .statusbar .dot { box-shadow: none; }
   border-radius: 999px;
   padding: 1px 6px;
 }
+.pane-shell.auth-required {
+  border-color: #d98a2b;
+  box-shadow: inset 0 0 0 1px rgba(246, 189, 85, .28);
+}
+.auth-required-pill {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .05em;
+  color: #ffd996;
+  background: #3b2810;
+  border: 1px solid #c97f26;
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+.stage-tab.auth-required {
+  border-color: #c97f26;
+}
+.stage-tab-auth {
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: .04em;
+  color: #ffd996;
+  background: #3b2810;
+  border: 1px solid #c97f26;
+  border-radius: 999px;
+  padding: 0 5px;
+}
 .pane-pin {
   margin-left: 4px;
   height: 20px;
