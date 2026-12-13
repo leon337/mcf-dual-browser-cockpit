@@ -719,7 +719,7 @@ async function inspectIdentityBootstrap(
     'const markerObserved=Boolean(markerNode);',
     'const url=location.href;',
     'const conversationUrlOk=!expectedConversationUrl||url===expectedConversationUrl;',
-    'const projectRootOk=!expectedProjectRoot||url===expectedProjectRoot||url.startsWith(expectedProjectRoot.replace(/\/$/,"")+"/");',
+    'const projectRootOk=!expectedProjectRoot||url===expectedProjectRoot||url.startsWith((expectedProjectRoot.endsWith("/")?expectedProjectRoot.slice(0,-1):expectedProjectRoot)+"/");',
     'const verified=userAnchorFound&&markerObserved&&!conflictingAttempt&&conversationUrlOk&&projectRootOk;',
     'return {',
     'ok:true,verified,userAnchorFound,markerObserved,conflictingAttempt,',
