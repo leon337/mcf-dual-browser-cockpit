@@ -8,8 +8,11 @@ export function observeUserTurns(document, pane) {
     ? [...document.querySelectorAll('user-query-content')]
     : (() => {
         const modern = [...document.querySelectorAll('[data-user-message-bubble]')];
-        return modern.length ? modern
-          : [...document.querySelectorAll('[data-message-author-role="user"]')];
+        if (modern.length) return modern;
+        const legacy = [...document.querySelectorAll('[data-message-author-role="user"]')];
+        if (legacy.length) return legacy;
+        // Muse web panes mark the user's own bubble only by class.
+        return [...document.querySelectorAll('.bg-chat-user-bubble')];
       })();
   const getText = node => {
     if (pane !== 'workspace') {
@@ -59,9 +62,12 @@ export function verifyUserTurnDelivery({
   const baselineUrl = String(before.url || '');
   const actualUrl = String(url || '');
   const gemini = pane === 'workspace';
-  const extractId = (value, regex) => value.match(regex)?.[1] || null;
-  const baseConversation = extractId(baselineUrl, gemini ? /\/app\/([^/?#]+)/ : /\/c\/([^/?#]+)/);
-  const actualConversation = extractId(actualUrl, gemini ? /\/app\/([^/?#]+)/ : /\/c\/([^/?#]+)/);
+  const extractId = (value) => {
+    const id = value.match(/\/(?:app|c|thread)\/([^/?#]+)/)?.[1] || null;
+    return id && id !== 'new' ? id : null;
+  };
+  const baseConversation = extractId(baselineUrl);
+  const actualConversation = extractId(actualUrl);
   const conversationBindingPreserved = !baseConversation
     || actualConversation === baseConversation;
   const changedId = Boolean(now.lastUserMessageId)
@@ -70,10 +76,14 @@ export function verifyUserTurnDelivery({
     > Number(before.userMessageCount || 0);
   const changedSignature = Boolean(now.lastUserSignature)
     && now.lastUserSignature !== (before.lastUserSignature || null);
-  const newChatConversation = !gemini
-    && actualUrl !== baselineUrl && /\/c\/[^/]+/.test(actualUrl);
+  const newChatConversation = !gemini && !baseConversation
+    && actualUrl !== baselineUrl && Boolean(actualConversation);
+  // A changed signature counts on every pane: virtualized lists (Muse
+  // web) keep the rendered bubble count constant when a message arrives,
+  // and `sent` still requires the latest bubble to match the exact text,
+  // so a repeated identical message without a new turn cannot pass.
   const conversationAdvanced = changedId || increasedCount
-    || (gemini && changedSignature) || newChatConversation;
+    || changedSignature || newChatConversation;
   const messageMatchesLastUserTurn = Boolean(expected)
     && (latest === expected || (gemini && latest.endsWith(' ' + expected)));
   const sent = Boolean(composerCleared) && conversationAdvanced
@@ -130,7 +140,7 @@ export class GenerationStallTracker {
     this.states = new Map();
   }
   observe(pane, sample) {
-    if (!['chat', 'workspace'].includes(pane) || !sample?.url) {
+    if (typeof pane !== 'string' || !/^[a-z0-9][a-z0-9-]{0,47}$/.test(pane) || !sample?.url) {
       return { ok: false, error: 'invalid_generation_sample' };
     }
     const now = this.clock();
@@ -233,4 +243,144 @@ export function observeTurns(document) {
     messageId: turn.messageId,
     turnKey: turn.turnKey,
   }));
+}
+
+/**
+ * Find the real send control for a chat composer. Serialized into the page
+ * with .toString(), so keep it self-contained.
+ *
+ * A loose "label contains send/enviar" search is dangerous: chat-list
+ * buttons carry conversation titles such as "Enviar mensagem de teste..."
+ * and sit earlier in the DOM than the composer, so the first match
+ * navigates to that conversation instead of sending. Only viewport-visible
+ * controls with a short, exact send label qualify, preferring the one
+ * closest to the composer.
+ */
+export function findSendControl(document) {
+  const view = document.defaultView || globalThis;
+  const viewportWidth = Number(view.innerWidth) || 0;
+  const viewportHeight = Number(view.innerHeight) || 0;
+  const visible = (el) => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    const s = view.getComputedStyle(el);
+    return r.width > 10 && r.height > 10
+      && s.display !== 'none' && s.visibility !== 'hidden'
+      && r.bottom > 0 && r.right > 0
+      && (!viewportHeight || r.top < viewportHeight)
+      && (!viewportWidth || r.left < viewportWidth);
+  };
+  const enabled = (el) => !el.disabled
+    && el.getAttribute('aria-disabled') !== 'true'
+    && !el.hasAttribute('disabled');
+  const composer = document.querySelector('#prompt-textarea')
+    || document.querySelector('textarea')
+    || [...document.querySelectorAll('[contenteditable="true"]')].find(visible)
+    || null;
+  const composerRect = composer?.getBoundingClientRect() || null;
+  const distance = (el) => {
+    if (!composerRect) return 0;
+    const r = el.getBoundingClientRect();
+    const dx = (r.left + r.width / 2) - (composerRect.left + composerRect.width / 2);
+    const dy = (r.top + r.height / 2) - (composerRect.top + composerRect.height / 2);
+    return Math.hypot(dx, dy);
+  };
+  const direct = document.querySelector('[data-testid="send-button"]');
+  if (direct && visible(direct) && enabled(direct)) return direct;
+  const normalize = value => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const exact = new Set(['send', 'enviar', 'send message', 'enviar mensagem']);
+  const candidates = [...document.querySelectorAll('button')]
+    .filter(button => visible(button) && enabled(button))
+    .map(button => {
+      const aria = normalize(button.getAttribute('aria-label'));
+      const title = normalize(button.title);
+      const text = normalize(button.innerText || button.textContent);
+      // Long visible text means a list/menu item, never an icon send button.
+      const score = exact.has(aria) || exact.has(title) || exact.has(text) ? 0
+        : text.length <= 30
+          && (aria.includes('send') || aria.includes('enviar')
+            || title.includes('send') || title.includes('enviar')) ? 1
+          : -1;
+      return { button, score };
+    })
+    .filter(entry => entry.score >= 0)
+    .sort((a, b) => a.score - b.score || distance(a.button) - distance(b.button));
+  return candidates[0]?.button || null;
+}
+
+/**
+ * Find a visible control by its label for /v1/find-click. Serialized into
+ * the page with .toString(), so keep it self-contained.
+ *
+ * A first-match "label contains needle" search clicks the wrong control:
+ * asking for "Mais" hit "Mais opções" on a list item, and "Nova conversa"
+ * could hit a conversation title instead of the new-chat button, both of
+ * which sit earlier in the DOM. Rank matches instead: exact label first,
+ * then prefix, then substring, preferring the shortest label (a real
+ * control label, not a long list title). A needle of 1-2 chars (e.g. "+")
+ * only matches an exact label, never a label that merely contains it.
+ * Returns { element, label, match } so the caller can report what was
+ * actually clicked.
+ */
+export function findClickControl(document, needle) {
+  const view = document.defaultView || globalThis;
+  const viewportWidth = Number(view.innerWidth) || 0;
+  const viewportHeight = Number(view.innerHeight) || 0;
+  const norm = (value) => String(value || '')
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  const target = norm(needle);
+  if (!target) return null;
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    const s = view.getComputedStyle(el);
+    return r.width > 0 && r.height > 0
+      && s.visibility !== 'hidden' && s.display !== 'none'
+      && r.bottom > 0 && r.right > 0
+      && (!viewportHeight || r.top < viewportHeight)
+      && (!viewportWidth || r.left < viewportWidth);
+  };
+  const enabled = (el) => !el.disabled
+    && el.getAttribute('aria-disabled') !== 'true'
+    && !el.hasAttribute('disabled');
+  const selector = 'a,button,input[type="button"],input[type="submit"],'
+    + 'input[type="reset"],input[type="image"],[role="button"],[role="link"],'
+    + '[role="option"],[role="menuitem"],[role="menuitemradio"],'
+    + '[role="menuitemcheckbox"],[role="radio"],[role="tab"],[role="switch"],summary';
+  const candidates = [...document.querySelectorAll(selector)]
+    .filter((el) => visible(el) && enabled(el))
+    .map((el, index) => {
+      const labels = [el.innerText || el.textContent, el.value,
+        el.getAttribute('aria-label'), el.getAttribute('title')]
+        .map((raw) => ({ raw: String(raw || '').replace(/\s+/g, ' ').trim(), norm: norm(raw) }))
+        .filter((label) => label.norm);
+      let best = null;
+      for (const label of labels) {
+        const score = label.norm === target ? 0
+          : target.length <= 2 ? -1
+          : label.norm.startsWith(target) ? 1
+          : label.norm.includes(target) ? 2
+          : -1;
+        if (score < 0) continue;
+        if (!best || score < best.score
+            || (score === best.score && label.norm.length < best.label.norm.length)) {
+          best = { score, label };
+        }
+      }
+      return best ? { element: el, index, score: best.score, label: best.label } : null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.score - b.score
+      || a.label.norm.length - b.label.norm.length
+      || a.index - b.index);
+  const winner = candidates[0];
+  if (!winner) return null;
+  return {
+    element: winner.element,
+    label: winner.label.raw.slice(0, 120),
+    match: winner.score === 0 ? 'exact' : winner.score === 1 ? 'prefix' : 'substring',
+  };
 }

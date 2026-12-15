@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  observeUserTurns, verifyUserTurnDelivery, sampleGenerationDOM, GenerationStallTracker,
+  observeUserTurns, verifyUserTurnDelivery, findSendControl,
+  sampleGenerationDOM, GenerationStallTracker,
 } from '../src/main/message-dom.mjs';
 import { isGenerationStopControl } from '../src/main/generation-control.mjs';
 import { LocalAgentBridge } from '../src/main/bridge.mjs';
@@ -76,6 +77,18 @@ test('stale generation requires unchanged fingerprint for full threshold', () =>
   assert.equal(tracker.observe('workspace', { ...sample, generationActive: false }).suspectedStall, false);
 });
 
+test('GenerationStallTracker supports dynamic pane IDs and rejects invalid IDs', () => {
+  let now = 0;
+  const tracker = new GenerationStallTracker({ thresholdMs: 1000, clock: () => now });
+  const sample = { url: GEMINI, generationActive: true, thinkingVisible: true, fingerprint: 'fp-dyn' };
+  const first = tracker.observe('pane-abc12345', sample);
+  assert.equal(first.ok, true);
+  assert.equal(first.suspectedStall, false);
+  now = 1500;
+  assert.equal(tracker.observe('pane-abc12345', sample).suspectedStall, true);
+  assert.equal(tracker.observe('../invalid', sample).ok, false);
+});
+
 test('stop recovery is never automatic; it needs user confirmation and matching fingerprint', async () => {
   let now = 0;
   let active = true;
@@ -148,6 +161,79 @@ test('read-only sample protects source content; output contains hash, not model 
   }
 });
 
+
+test('Muse web user bubbles are observed and verify delivery', () => {
+  const document = {
+    querySelectorAll: selector => selector === '.bg-chat-user-bubble'
+      ? [makeNode('mensagem anterior'), makeNode(prompt)]
+      : [],
+  };
+  const turn = observeUserTurns(document, 'chat');
+  assert.equal(turn.userMessageCount, 2);
+  assert.equal(turn.lastUserText, prompt);
+  const verified = verifyUserTurnDelivery({
+    pane: 'chat',
+    // Virtualized list: rendered count stays 2, only the signature changes.
+    baseline: { url: 'https://muse.ai/thread/abc', userMessageCount: 2,
+      lastUserSignature: '8:abcdef', lastUserMessageId: null },
+    observation: turn, expectedMessage: prompt,
+    composerCleared: true, url: 'https://muse.ai/thread/abc',
+  });
+  assert.equal(verified.sent, true);
+  // Navigating to a different thread (e.g. a sidebar click) must not verify.
+  const wrongThread = verifyUserTurnDelivery({
+    pane: 'chat',
+    baseline: { url: 'https://muse.ai/thread/abc', userMessageCount: 1,
+      lastUserSignature: '8:abcdef', lastUserMessageId: null },
+    observation: turn, expectedMessage: prompt,
+    composerCleared: true, url: 'https://muse.ai/thread/other',
+  });
+  assert.equal(wrongThread.sent, false);
+  // A brand-new Muse thread (/thread/new -> /thread/<id>) still verifies.
+  const newThread = verifyUserTurnDelivery({
+    pane: 'chat',
+    baseline: { url: 'https://muse.ai/thread/new', userMessageCount: 0,
+      lastUserSignature: null, lastUserMessageId: null },
+    observation: { userMessageCount: 1, lastUserText: prompt,
+      lastUserSignature: '9:1234', lastUserMessageId: null },
+    expectedMessage: prompt, composerCleared: true,
+    url: 'https://muse.ai/thread/created',
+  });
+  assert.equal(newThread.sent, true);
+});
+
+test('findSendControl ignores off-viewport chat-list titles containing Enviar', () => {
+  // Regression: the Muse sidebar lists a conversation titled
+  // "Enviar mensagem de teste após reinício" before the composer in the
+  // DOM; the old includes('enviar') search clicked it and navigated away
+  // instead of sending.
+  const button = ({ aria = null, text = '', rect }) => ({
+    innerText: text, title: '', disabled: false,
+    getAttribute: name => (name === 'aria-label' ? aria : null),
+    hasAttribute: () => false,
+    getBoundingClientRect: () => rect,
+  });
+  const sidebar = button({
+    text: 'Enviar mensagem de teste após reinício\nReação aplicada\n16:55',
+    rect: { left: 1185, top: 3221, right: 1528, bottom: 3295, width: 343, height: 74 },
+  });
+  const send = button({
+    aria: 'Enviar',
+    rect: { left: 1108, top: 577, right: 1127, bottom: 596, width: 19, height: 19 },
+  });
+  const composer = {
+    getBoundingClientRect: () => ({ left: 413, top: 574, right: 1035, bottom: 598, width: 622, height: 24 }),
+  };
+  const document = {
+    defaultView: {
+      innerWidth: 1536, innerHeight: 631,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+    },
+    querySelector: selector => (selector === 'textarea' ? composer : null),
+    querySelectorAll: selector => (selector === 'button' ? [sidebar, send] : []),
+  };
+  assert.equal(findSendControl(document), send);
+});
 
 test('HTTP recovery endpoints require instance auth and explicit confirmation', async () => {
   const wc = {

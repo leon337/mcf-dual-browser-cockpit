@@ -112,3 +112,53 @@ test('observeTurns modern DOM resolves ancestor ids and strips UI chrome', async
   const observed = observeUserTurns(doc, 'chat');
   assert.equal(observed.lastUserText, 'missão longa');
 });
+
+test('findClickControl ranks exact labels over earlier substring matches', async () => {
+  const { findClickControl } = await import('../src/main/message-dom.mjs');
+  const el = ({ text = '', aria = null, title = null, visible = true, disabled = false }) => ({
+    innerText: text,
+    value: '',
+    disabled,
+    getAttribute: name => (name === 'aria-label' ? aria : name === 'title' ? title : null),
+    hasAttribute: name => name === 'disabled' && disabled,
+    getBoundingClientRect: () => visible
+      ? { width: 24, height: 24, top: 10, left: 10, bottom: 34, right: 34 }
+      : { width: 0, height: 0, top: 0, left: 0, bottom: 0, right: 0 },
+  });
+  const docWith = elements => ({
+    defaultView: {
+      innerWidth: 1000,
+      innerHeight: 800,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+    },
+    querySelectorAll: () => elements,
+  });
+
+  // "Mais" must hit the exact dock button, not an earlier "Mais opções".
+  const maisOpcoes = el({ aria: 'Mais opções' });
+  const mais = el({ aria: 'Mais' });
+  const foundMais = findClickControl(docWith([maisOpcoes, mais]), 'Mais');
+  assert.equal(foundMais.element, mais);
+  assert.equal(foundMais.label, 'Mais');
+  assert.equal(foundMais.match, 'exact');
+
+  // "Nova conversa" must hit the new-chat button (short prefix label),
+  // not a conversation title that merely starts with the same words.
+  const title = el({ text: 'Nova conversa sobre o relatório de ontem à noite' });
+  const newChat = el({ aria: 'Nova conversa paralela' });
+  const foundNew = findClickControl(docWith([title, newChat]), 'Nova conversa');
+  assert.equal(foundNew.element, newChat);
+  assert.equal(foundNew.match, 'prefix');
+
+  // "+" only matches an exact "+" label; it must not click a control
+  // whose label merely contains a plus sign.
+  assert.equal(findClickControl(docWith([el({ aria: 'Adicionar + anexo' })]), '+'), null);
+  const plus = el({ aria: '+' });
+  assert.equal(findClickControl(docWith([el({ aria: 'Adicionar + anexo' }), plus]), '+').element, plus);
+
+  // Diacritics are ignored, and invisible/disabled controls are skipped.
+  const settings = el({ aria: 'Configurações' });
+  assert.equal(findClickControl(docWith([settings]), 'configuracoes').element, settings);
+  assert.equal(findClickControl(docWith([el({ aria: 'Tarefas', visible: false })]), 'Tarefas'), null);
+  assert.equal(findClickControl(docWith([el({ aria: 'Tarefas', disabled: true })]), 'Tarefas'), null);
+});

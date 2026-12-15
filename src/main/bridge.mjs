@@ -6,10 +6,11 @@ import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { LiveAgentEventBus } from './live-agent-events.mjs';
 import { isGenerationStopControl } from './generation-control.mjs';
-import { observeUserTurns, observeTurns, observeTurnNodes, verifyUserTurnDelivery, sampleGenerationDOM, GenerationStallTracker } from './message-dom.mjs';
+import { observeUserTurns, observeTurns, observeTurnNodes, verifyUserTurnDelivery, findSendControl, findClickControl, sampleGenerationDOM, GenerationStallTracker } from './message-dom.mjs';
 import { buildRuntimeDiscovery } from './runtime-discovery.mjs';
 import { buildControlCatalog } from './control-catalog.mjs';
 import { AUTH_PROBE_SCRIPT, classifyAuthSurface } from './auth-detector.mjs';
+import { resolvePythonExecutable } from './paths.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -284,6 +285,8 @@ export class LocalAgentBridge {
     this.paused = false;
     this.busy = false;
     this.mutationQueue = [];
+    this.currentMutation = null;
+    this.mutationQueueTimeoutMs = 20000;
     this.uploadDir = uploadDir;
     this.captureWorkspace = captureWorkspace;
     this.openAgentSession = openAgentSession;
@@ -307,6 +310,7 @@ export class LocalAgentBridge {
       : 250;
     this.generationStalls = new GenerationStallTracker();
     this.uncertainMessageSends = new Map();
+    this.debuggerLocks = new WeakMap();
     this.onEvent = onEvent;
     this.server = null;
     this.port = null;
@@ -327,6 +331,7 @@ export class LocalAgentBridge {
       paused: this.paused,
       busy: this.busy,
       queueDepth: this.mutationQueue.length,
+      currentMutation: this.currentMutation,
       host: '127.0.0.1',
       port: this.port,
       token: this.server ? this.token : null,
@@ -486,28 +491,75 @@ export class LocalAgentBridge {
 
     while (this.mutationQueue.length > 0) {
       const entry = this.mutationQueue.shift();
-      if (entry.req.destroyed || entry.req.aborted || entry.res.destroyed) {
+      if (entry.timedOut || entry.req.destroyed || entry.req.aborted ||
+          entry.res.destroyed) {
         entry.resolve(null);
         continue;
       }
+      clearTimeout(entry.timer);
 
       this.busy = true;
+      this.currentMutation = {
+        path: entry.path,
+        since: new Date().toISOString(),
+        waitedMs: Date.now() - entry.queuedAt,
+      };
       let released = false;
       entry.resolve(() => {
         if (released) return;
         released = true;
         this.busy = false;
+        this.currentMutation = null;
         this.#drainMutationQueue();
       });
       return;
     }
   }
 
-  #acquireMutation(req, res) {
+  // Fast, synchronous pane operations must not wait behind a long
+  // mission/message mutation: on 2026-12-13 a hung POST held the queue
+  // (depth 13) and every focus/send from the Vision Lab timed out as
+  // "bridge unavailable" while reads kept working.
+  static FAST_MUTATION_PATHS = new Set(['/v1/panes/focus']);
+
+  #acquireMutation(req, res, path) {
+    if (LocalAgentBridge.FAST_MUTATION_PATHS.has(path)) {
+      return Promise.resolve(() => {});
+    }
     return new Promise((resolve) => {
-      this.mutationQueue.push({ req, res, resolve });
+      const entry = { req, res, resolve, path, queuedAt: Date.now(),
+                      timedOut: false, timer: null };
+      entry.timer = setTimeout(() => {
+        entry.timedOut = true;
+        const index = this.mutationQueue.indexOf(entry);
+        if (index >= 0) this.mutationQueue.splice(index, 1);
+        resolve('mutation_queue_timeout');
+      }, this.mutationQueueTimeoutMs);
+      entry.timer.unref?.();
+      this.mutationQueue.push(entry);
       this.#drainMutationQueue();
     });
+  }
+
+  #withDebugger(wc, fn) {
+    const prev = this.debuggerLocks.get(wc) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(async () => {
+      let attachedHere = false;
+      try {
+        if (!wc.debugger.isAttached()) {
+          wc.debugger.attach('1.3');
+          attachedHere = true;
+        }
+        return await fn();
+      } finally {
+        if (attachedHere && wc.debugger.isAttached()) {
+          try { wc.debugger.detach(); } catch {}
+        }
+      }
+    });
+    const tail = run.then(() => {}, () => {});
+    this.debuggerLocks.set(wc, tail);
+    return run;
   }
 
   #paneWebContents(target) {
@@ -1054,11 +1106,15 @@ export class LocalAgentBridge {
 
     const sent = await wc.executeJavaScript(`(() => {
       const isStopControl = ${isGenerationStopControl.toString()};
+      const findSend = ${findSendControl.toString()};
       const visible = (el) => {
         if (!el) return false;
         const r = el.getBoundingClientRect();
         const s = getComputedStyle(el);
-        return r.width > 10 && r.height > 10 && s.display !== 'none' && s.visibility !== 'hidden';
+        return r.width > 10 && r.height > 10 && s.display !== 'none'
+          && s.visibility !== 'hidden'
+          && r.bottom > 0 && r.right > 0
+          && r.top < innerHeight && r.left < innerWidth;
       };
       const buttons = [...document.querySelectorAll('button')].filter(visible);
       const stopControl = buttons.find(button => isStopControl({
@@ -1070,13 +1126,7 @@ export class LocalAgentBridge {
       if (stopControl) {
         return { ok:false, error:'message_send_blocked_generation_active' };
       }
-      const direct = document.querySelector('[data-testid="send-button"]');
-      const send = (direct && visible(direct) && !direct.disabled)
-        ? direct
-        : buttons.find((button) => {
-        const label = String(button.getAttribute('aria-label') || button.title || button.innerText || '').toLowerCase();
-        return (label.includes('send') || label.includes('enviar')) && !button.disabled;
-      });
+      const send = findSend(document);
       if (send && !send.disabled) {
         send.click();
         return { ok:true, method:'button' };
@@ -1113,7 +1163,9 @@ export class LocalAgentBridge {
     const baselineLastAssistantMessageId = prepared?.baseline?.lastAssistantMessageId ?? null;
 
     let verification = null;
-    for (let attempt = 0; attempt < (provider === 'gemini' ? 55 : 20); attempt += 1) {
+    // Web panes (Muse) navigate/render the new turn slower than the old
+    // 20x150ms window; success breaks out early, so wait as long as Gemini.
+    for (let attempt = 0; attempt < 55; attempt += 1) {
       await new Promise(resolve => setTimeout(resolve, 150));
       verification = await wc.executeJavaScript(`(() => {
         const baselineUrl = ${JSON.stringify(baselineUrl)};
@@ -1469,10 +1521,19 @@ export class LocalAgentBridge {
 
         const previousSocketTimeout = req.socket?.timeout ?? 30000;
         if (req.socket && !req.socket.destroyed) req.socket.setTimeout(0);
-        releaseMutation = await this.#acquireMutation(req, res);
+        releaseMutation = await this.#acquireMutation(
+          req, res, requestUrl.pathname);
         if (req.socket && !req.socket.destroyed) req.socket.setTimeout(previousSocketTimeout);
 
         if (!releaseMutation) return;
+        if (releaseMutation === 'mutation_queue_timeout') {
+          releaseMutation = null;
+          return json(res, 503, {
+            ok: false, error: 'mutation_queue_timeout',
+            queueDepth: this.mutationQueue.length,
+            currentMutation: this.currentMutation,
+          });
+        }
         if (this.paused) return json(res, 423, { ok: false, error: 'automation_paused' });
       }
 
@@ -1862,8 +1923,15 @@ export class LocalAgentBridge {
       }
 
       if (req.method === 'GET' && requestUrl.pathname === '/v1/atspi') {
+        if (process.platform !== 'linux') {
+          return json(res, 503, {
+            ok: false,
+            error: 'atspi_linux_only',
+            detail: `AT-SPI accessibility bus is only supported on Linux (current: ${process.platform})`,
+          });
+        }
         try {
-          const { stdout } = await execFileAsync('/usr/bin/python3', [
+          const { stdout } = await execFileAsync(resolvePythonExecutable(), [
             '-c',
             ORCA_ATSPI_SNAPSHOT_SCRIPT,
             wc.getTitle(),
@@ -1906,67 +1974,61 @@ export class LocalAgentBridge {
       }
 
       if (req.method === 'GET' && requestUrl.pathname === '/v1/accessibility') {
-        let attachedHere = false;
         try {
-          if (!wc.debugger.isAttached()) {
-            wc.debugger.attach('1.3');
-            attachedHere = true;
-          }
-          const frameTreeResult = await wc.debugger.sendCommand('Page.getFrameTree');
-          const frames = [];
-          const collectFrames = (entry) => {
-            if (entry?.frame?.id) frames.push({ id: entry.frame.id, url: entry.frame.url || '' });
-            for (const child of entry?.childFrames || []) collectFrames(child);
-          };
-          collectFrames(frameTreeResult?.frameTree);
-          if (!frames.length) throw new Error('frame_tree_unavailable');
+          const payload = await this.#withDebugger(wc, async () => {
+            const frameTreeResult = await wc.debugger.sendCommand('Page.getFrameTree');
+            const frames = [];
+            const collectFrames = (entry) => {
+              if (entry?.frame?.id) frames.push({ id: entry.frame.id, url: entry.frame.url || '' });
+              for (const child of entry?.childFrames || []) collectFrames(child);
+            };
+            collectFrames(frameTreeResult?.frameTree);
+            if (!frames.length) throw new Error('frame_tree_unavailable');
 
-          const nodes = [];
-          const warnings = [];
-          let count = 0;
-          for (const frame of frames) {
-            try {
-              const snapshot = await wc.debugger.sendCommand('Accessibility.getFullAXTree', { frameId: frame.id });
-              const rawNodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : [];
-              count += rawNodes.length;
-              const valueOf = (item) => item && typeof item === 'object' && 'value' in item ? item.value : null;
-              for (const node of rawNodes) {
-                if (nodes.length >= 3000) break;
-                const normalized = {
-                  id: node.nodeId ?? null,
-                  parentId: node.parentId ?? null,
-                  frameId: frame.id,
-                  frameUrl: frame.url,
-                  role: valueOf(node.role),
-                  name: valueOf(node.name),
-                  description: valueOf(node.description),
-                  ignored: Boolean(node.ignored),
-                  properties: Object.fromEntries((node.properties || []).map((property) => [property.name, valueOf(property.value)])),
-                };
-                if (!normalized.ignored && (normalized.role || normalized.name || normalized.description || Object.keys(normalized.properties).length)) nodes.push(normalized);
+            const nodes = [];
+            const warnings = [];
+            let count = 0;
+            for (const frame of frames) {
+              try {
+                const snapshot = await wc.debugger.sendCommand('Accessibility.getFullAXTree', { frameId: frame.id });
+                const rawNodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : [];
+                count += rawNodes.length;
+                const valueOf = (item) => item && typeof item === 'object' && 'value' in item ? item.value : null;
+                for (const node of rawNodes) {
+                  if (nodes.length >= 3000) break;
+                  const normalized = {
+                    id: node.nodeId ?? null,
+                    parentId: node.parentId ?? null,
+                    frameId: frame.id,
+                    frameUrl: frame.url,
+                    role: valueOf(node.role),
+                    name: valueOf(node.name),
+                    description: valueOf(node.description),
+                    ignored: Boolean(node.ignored),
+                    properties: Object.fromEntries((node.properties || []).map((property) => [property.name, valueOf(property.value)])),
+                  };
+                  if (!normalized.ignored && (normalized.role || normalized.name || normalized.description || Object.keys(normalized.properties).length)) nodes.push(normalized);
+                }
+              } catch (error) {
+                warnings.push({ frameId: frame.id, error: String(error?.message || error).slice(0, 180) });
               }
-            } catch (error) {
-              warnings.push({ frameId: frame.id, error: String(error?.message || error).slice(0, 180) });
             }
-          }
-          return json(res, 200, {
-            ok: true,
-            pane,
-            source: 'chromium-accessibility-tree',
-            page: { url: wc.getURL(), title: wc.getTitle() },
-            frameCount: frames.length,
-            frames,
-            count,
-            truncated: count > 3000,
-            warnings,
-            nodes,
+            return {
+              ok: true,
+              pane,
+              source: 'chromium-accessibility-tree',
+              page: { url: wc.getURL(), title: wc.getTitle() },
+              frameCount: frames.length,
+              frames,
+              count,
+              truncated: count > 3000,
+              warnings,
+              nodes,
+            };
           });
+          return json(res, 200, payload);
         } catch (error) {
           return json(res, 503, { ok: false, error: 'accessibility_tree_unavailable', detail: String(error?.message || error).slice(0, 300) });
-        } finally {
-          if (attachedHere && wc.debugger.isAttached()) {
-            try { wc.debugger.detach(); } catch {}
-          }
         }
       }
 
@@ -2005,34 +2067,17 @@ export class LocalAgentBridge {
         if (!normalizedText) {
           return json(res, 400, { ok: false, error: 'text_required' });
         }
+        // Ranked label match (exact > prefix > substring, shortest label
+        // wins): a first substring match clicked list items such as
+        // "Mais opções" or a conversation title instead of the control.
         const script = `(() => {
-          const needle = ${JSON.stringify(normalizedText)};
-          const visible = (el) => {
-            const r = el.getBoundingClientRect();
-            const s = getComputedStyle(el);
-            return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
-          };
-          const norm = (value) => String(value || '').normalize('NFD').replace(/\\p{Diacritic}/gu, '').replace(/\\s+/g, ' ').trim().toLowerCase();
-          const enabled = (el) =>
-            !el.disabled &&
-            el.getAttribute('aria-disabled') !== 'true' &&
-            !el.hasAttribute('disabled');
-          const nodes = [...document.querySelectorAll('a,button,input[type="button"],input[type="submit"],input[type="reset"],input[type="image"],[role="button"],[role="link"],[role="option"],[role="menuitem"],summary')]
-            .filter((el) => visible(el) && enabled(el));
-          const el = nodes.find((node) => {
-            const labels = [
-              node.innerText,
-              node.value,
-              node.getAttribute('aria-label'),
-              node.getAttribute('title'),
-            ].map(norm).filter(Boolean);
-            return labels.some((label) => label.includes(needle));
-          });
-          if (!el) return {ok:false,error:'not_found'};
-          el.scrollIntoView({block:'center',inline:'center'});
-          el.focus?.();
-          el.click();
-          return {ok:true,clicked:true};
+          const findClick = ${findClickControl.toString()};
+          const found = findClick(document, ${JSON.stringify(normalizedText)});
+          if (!found) return {ok:false,error:'not_found'};
+          found.element.scrollIntoView({block:'center',inline:'center'});
+          found.element.focus?.();
+          found.element.click();
+          return {ok:true,clicked:true,label:found.label,match:found.match};
         })()`;
 
         const frames = wc.mainFrame?.framesInSubtree ?? [];
@@ -2042,7 +2087,11 @@ export class LocalAgentBridge {
             framesChecked += 1;
             const result = await frame.executeJavaScript(script, true);
             if (result?.ok) {
-              return json(res, 200, { ok: true, pane, clicked: true, framesChecked });
+              return json(res, 200, {
+                ok: true, pane, clicked: true, framesChecked,
+                clickedLabel: result.label ?? null,
+                match: result.match ?? null,
+              });
             }
           } catch {}
         }
@@ -2085,7 +2134,6 @@ export class LocalAgentBridge {
           }
           el.dispatchEvent(new InputEvent('input', {bubbles:true,inputType:'insertText',data:value}));
           el.dispatchEvent(new Event('change', {bubbles:true}));
-          if (${Boolean(false)} && el.form) el.form.requestSubmit?.();
           return {ok:true};
         })()`, true);
         return json(res, result.ok ? 200 : 400, { ...result, pane });
@@ -2126,70 +2174,64 @@ export class LocalAgentBridge {
           return json(res, 404, { ok: false, error: 'file_not_found' });
         }
 
-        let attachedHere = false;
-        try {
-          if (!wc.debugger.isAttached()) {
-            wc.debugger.attach('1.3');
-            attachedHere = true;
-          }
-          const evaluated = await wc.debugger.sendCommand('Runtime.evaluate', {
-            expression: `document.querySelector(${JSON.stringify(selector)})`,
-            returnByValue: false,
-          });
-          const objectId = evaluated?.result?.subtype === 'null'
-            ? null
-            : evaluated?.result?.objectId;
-          if (objectId) {
-            await wc.debugger.sendCommand('DOM.setFileInputFiles', {
-              objectId,
-              files: [file],
+        await this.#withDebugger(wc, async () => {
+          try {
+            const evaluated = await wc.debugger.sendCommand('Runtime.evaluate', {
+              expression: `document.querySelector(${JSON.stringify(selector)})`,
+              returnByValue: false,
             });
-          } else {
-            await wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true });
-            const backendNodeId = await new Promise((resolve, reject) => {
-              let settled = false;
-              const finish = (fn, value) => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timer);
-                wc.debugger.removeListener('message', onMessage);
-                fn(value);
-              };
-              const onMessage = (_event, method, params) => {
-                if (method === 'Page.fileChooserOpened' && params?.backendNodeId) {
-                  finish(resolve, params.backendNodeId);
-                }
-              };
-              const timer = setTimeout(() => finish(reject, new Error('file_chooser_timeout')), 6000);
-              wc.debugger.on('message', onMessage);
-              const clickScript = `(() => {
-                const norm = (v) => String(v || '').normalize('NFD').replace(/\\p{Diacritic}/gu, '').replace(/\\s+/g, ' ').trim().toLowerCase();
-                const needle = norm(${JSON.stringify(buttonText)});
-                const el = [...document.querySelectorAll('button,[role="button"]')]
-                  .find((node) => norm(node.innerText || node.getAttribute('aria-label') || '').includes(needle));
-                if (!el) return false;
-                el.click();
-                return true;
-              })()`;
-              wc.executeJavaScript(clickScript, true)
-                .then((clicked) => { if (!clicked) finish(reject, new Error('upload_button_not_found')); })
-                .catch((error) => finish(reject, error));
-            });
-            await wc.debugger.sendCommand('DOM.setFileInputFiles', {
-              backendNodeId,
-              files: [file],
-            });
+            const objectId = evaluated?.result?.subtype === 'null'
+              ? null
+              : evaluated?.result?.objectId;
+            if (objectId) {
+              await wc.debugger.sendCommand('DOM.setFileInputFiles', {
+                objectId,
+                files: [file],
+              });
+            } else {
+              await wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true });
+              const backendNodeId = await new Promise((resolve, reject) => {
+                let settled = false;
+                const finish = (fn, value) => {
+                  if (settled) return;
+                  settled = true;
+                  clearTimeout(timer);
+                  wc.debugger.removeListener('message', onMessage);
+                  fn(value);
+                };
+                const onMessage = (_event, method, params) => {
+                  if (method === 'Page.fileChooserOpened' && params?.backendNodeId) {
+                    finish(resolve, params.backendNodeId);
+                  }
+                };
+                const timer = setTimeout(() => finish(reject, new Error('file_chooser_timeout')), 6000);
+                wc.debugger.on('message', onMessage);
+                const clickScript = `(() => {
+                  const norm = (v) => String(v || '').normalize('NFD').replace(/\\p{Diacritic}/gu, '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                  const needle = norm(${JSON.stringify(buttonText)});
+                  const el = [...document.querySelectorAll('button,[role="button"]')]
+                    .find((node) => norm(node.innerText || node.getAttribute('aria-label') || '').includes(needle));
+                  if (!el) return false;
+                  el.click();
+                  return true;
+                })()`;
+                wc.executeJavaScript(clickScript, true)
+                  .then((clicked) => { if (!clicked) finish(reject, new Error('upload_button_not_found')); })
+                  .catch((error) => finish(reject, error));
+              });
+              await wc.debugger.sendCommand('DOM.setFileInputFiles', {
+                backendNodeId,
+                files: [file],
+              });
+            }
+          } finally {
+            if (wc.debugger.isAttached()) {
+              try { await wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: false }); } catch {}
+            }
           }
-          this.onEvent({ level: 'ok', message: `Bridge anexou arquivo aprovado: ${path.basename(file)}` });
-          return json(res, 200, { ok: true, pane, filename: path.basename(file) });
-        } finally {
-          if (wc.debugger.isAttached()) {
-            try { await wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: false }); } catch {}
-          }
-          if (attachedHere && wc.debugger.isAttached()) {
-            try { wc.debugger.detach(); } catch {}
-          }
-        }
+        });
+        this.onEvent({ level: 'ok', message: `Bridge anexou arquivo aprovado: ${path.basename(file)}` });
+        return json(res, 200, { ok: true, pane, filename: path.basename(file) });
       }
 
       if (req.method === 'POST' && requestUrl.pathname === '/v1/capture') {

@@ -1,19 +1,19 @@
 #!/usr/bin/env node
 // Atomic, read-only inspection of the local Cockpit. Never prints the bearer token.
 import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
 import { buildControlCatalog } from '../src/main/control-catalog.mjs';
+import { bridgeDescriptorPath } from '../src/main/paths.mjs';
 
 const args=process.argv.slice(2);
 if(args.includes('--help')) {
-  process.stdout.write('Usage: node bin/mcf-cockpit-discover.mjs [--instance=notebook] [--offline] [--summary]\n');
+  process.stdout.write('Usage: node bin/mcf-cockpit-discover.mjs [--instance=notebook] [--descriptor=/path/to/agent-bridge.json] [--offline] [--summary]\n');
   process.exit(0);
 }
-if(args.some(v=>!['--offline','--summary'].includes(v)&&!v.startsWith('--instance='))) {
+if(args.some(v=>!['--offline','--summary'].includes(v)&&!v.startsWith('--instance=')&&!v.startsWith('--descriptor='))) {
   process.stderr.write('invalid_argument\n');process.exit(2);
 }
 const instanceFlag=args.find(v=>v.startsWith('--instance='));
+const descriptorFlag=args.find(v=>v.startsWith('--descriptor='));
 const instance=instanceFlag ? instanceFlag.slice('--instance='.length):'notebook';
 if(!/^[a-z0-9][a-z0-9-]{0,47}$/.test(instance)){
   process.stderr.write('invalid_instance\n');process.exit(2);
@@ -26,7 +26,9 @@ const render=(catalog)=>{
   } else process.stdout.write(JSON.stringify(catalog,null,2)+'\n');
 };
 if(args.includes('--offline')){render(buildControlCatalog());process.exit(0);}
-const descriptorFile=path.join(os.homedir(),'.config','mcf-dual-browser-cockpit','instances',instance,'agent-bridge.json');
+const descriptorFile=descriptorFlag
+  ? descriptorFlag.slice('--descriptor='.length)
+  : bridgeDescriptorPath(instance);
 try {
   const descriptor=JSON.parse(readFileSync(descriptorFile,'utf8'));
   if(descriptor.instanceId!==instance || descriptor.host!=='127.0.0.1'

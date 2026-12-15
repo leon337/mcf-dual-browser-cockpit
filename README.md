@@ -2,7 +2,7 @@
 
 ## Multi-Chat MVP 0.8.0-alpha.1 (base 0.7.6)
 
-**Este é o repositório próprio do aplicativo.** O Multi-Chat MVP mantém até quatro conversas em painéis nativos Electron; a arquitetura, os limites e os procedimentos de QA estão em [`docs/MULTI-CHAT-MVP.md`](docs/MULTI-CHAT-MVP.md). O inventário canônico de **controles UI, IPC e HTTP** permanece em [`capabilities/control-catalog.v1.json`](capabilities/control-catalog.v1.json), com explicação em [`docs/CONTROL-CATALOG-V1.md`](docs/CONTROL-CATALOG-V1.md).
+**Este é o repositório próprio do aplicativo.** O Multi-Chat Cockpit mantém **até 16 painéis** nativos Electron em arquitetura de **Painel Lateral Fixo + Palco Dinâmico** (`1x`, `2x`, `2x2`); a arquitetura, os limites e os procedimentos de QA estão em [`docs/MULTI-CHAT-MVP.md`](docs/MULTI-CHAT-MVP.md). O inventário canônico de **controles UI, IPC e HTTP** permanece em [`capabilities/control-catalog.v1.json`](capabilities/control-catalog.v1.json), com explicação em [`docs/CONTROL-CATALOG-V1.md`](docs/CONTROL-CATALOG-V1.md).
 
 ```bash
 # Estado atual + inventário resumido (sem exibir bearer token)
@@ -16,15 +16,15 @@ Com a Bridge ativa, um cliente local autenticado pode fazer `GET /v1/control-cat
 **Teste/validação:** `npm.cmd run check` e `npm.cmd test`; o smoke Electron deve usar um perfil isolado. O MVP multi-chat permanece em branch de desenvolvimento até revisão, qualificação e decisão separada de release. Faça backup de perfil e launcher, com rollback dedicado, antes de substituir a versão funcional.
 
 
-Aplicação desktop para manter **até quatro conversas simultâneas** na mesma janela Electron:
+Aplicação desktop para manter **até 16 painéis simultâneos** (ChatGPT, Gemini e Web) na mesma janela Electron:
 
 - **chat** e **workspace** são os painéis canônicos MCF, com perfis e sessões legados preservados;
-- até dois painéis adicionais podem ser criados e organizados na mesma janela;
-- grade responsiva: uma coluna para um painel e duas colunas para dois a quatro painéis;
+- até 14 painéis adicionais podem ser criados e organizados na mesma janela;
+- layout **Painel Fixo + Palco Dinâmico** com barra de abas, modos `1x`, `2x` e `2x2`, pin e maximização por painel;
 - histórico, voltar/avançar, recarregar, DevTools e abertura externa por painel;
 - downloads separados;
 - captura da área operacional;
-- **Agent Bridge local opcional**, desligado por padrão, para um runtime autorizado controlar qualquer painel registrado, respeitando autenticação, pausa e gates.
+- **Agent Bridge local**, **ativa por padrão** ao abrir (desativável em *CONTROLE → Configurações*), para um runtime autorizado controlar qualquer painel registrado, respeitando autenticação, pausa e gates.
 
 ## Por que esta arquitetura
 
@@ -166,9 +166,8 @@ O bridge rejeita requisições que tragam um header `Origin`, reduzindo a possib
 - `webSecurity: true`;
 - CSP rígida na casca do cockpit;
 - protocolos fora de HTTP(S) saem para o sistema operacional;
-- Workspace sem permissões de câmera/microfone/geolocalização por padrão;
-- ChatGPT recebe apenas um conjunto restrito de permissões para domínios ChatGPT/OpenAI;
-- Agent Bridge fica desligada por padrão, presa ao loopback e protegida por token efêmero;
+- permissões de mídia (`media`, `audioCapture`, `clipboard-sanitized-write`, `fullscreen`) restritas a origens HTTPS confiáveis (`*.google.com`, `chatgpt.com`, `*.openai.com`, `claude.ai`, `muse.ai`);
+- Agent Bridge presa ao loopback (`127.0.0.1`), protegida por token efêmero por execução, ligada por padrão e desativável nas Configurações;
 - nenhum endpoint de avaliação arbitrária de código.
 
 ## Limitações atuais

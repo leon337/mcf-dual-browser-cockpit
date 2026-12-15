@@ -15,7 +15,7 @@
     "dist": "electron-builder",
     "dist:win": "electron-builder --win nsis",
     "dist:linux": "electron-builder --linux AppImage",
-    "check": "node --check src/main/main.mjs && node --check src/main/instance.mjs && node --check src/main/pane-registry.mjs && node --check src/main/pane-layout.mjs && node --check src/main/pane-view-bounds.mjs && node --check src/main/window-lifecycle.mjs && node --check src/renderer/renderer.js && node --check src/main/bridge.mjs && node --check src/main/live-agent-events.mjs && node --check src/preload/preload.cjs && node --check src/main/control-settings.mjs && node --check src/main/message-dom.mjs",
+    "check": "node -e \"import('node:fs').then(async fs => { const cp = await import('node:child_process'); const path = await import('node:path'); const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name)) : /\\.(mjs|cjs|js)$/.test(e.name) ? [path.join(d, e.name)] : []); for (const f of [...walk('src'), ...walk('bin')]) { const r = cp.spawnSync(process.execPath, ['--check', f], { stdio: 'inherit' }); if (r.status !== 0) process.exit(r.status || 1); } })\"",
     "test": "npm run check && node --test test/*.test.mjs"
   },
   "devDependencies": {
@@ -28,6 +28,7 @@
     "asar": true,
     "files": [
       "src/**/*",
+      "!**/*.bak",
       "agents/**/*",
       "capabilities/**/*",
       "docs/**/*",

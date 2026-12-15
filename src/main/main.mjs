@@ -18,8 +18,10 @@ import { PaneRegistry, MAX_PANES_PER_INSTANCE, SUPPORTED_PROVIDERS, SHARED_WORKS
 import { normalizeStageMode, stageSlotCapacity } from './pane-layout.mjs';
 import { applyPaneViewBounds } from './pane-view-bounds.mjs';
 import { AUTH_PROBE_SCRIPT, classifyAuthSurface } from './auth-detector.mjs';
-import { observeTurns, observeTurnNodes } from './message-dom.mjs';
+import { observeTurns, observeTurnNodes, findSendControl } from './message-dom.mjs';
 import { isAllowedNavigationUrl, windowOpenDecision } from './window-open-policy.mjs';
+import { normalizeProviderUrl } from './provider-url-policy.mjs';
+import { resolveAgentSessionToolPath } from './paths.mjs';
 import {
   releaseClosedWindowPaneResources,
   reopenAfterWindowTeardown,
@@ -170,14 +172,8 @@ function runtimeStateFile() {
   return path.join(app.getPath('userData'), 'runtime-state.json');
 }
 
-function normalizeRestoredUrl(value, fallback) {
-  if (typeof value !== 'string') return fallback;
-  try {
-    const parsed = new URL(value);
-    return ['http:', 'https:'].includes(parsed.protocol) ? parsed.href : fallback;
-  } catch {
-    return fallback;
-  }
+function normalizeRestoredUrl(value, fallback, provider = 'web') {
+  return normalizeProviderUrl(value, provider, fallback);
 }
 
 function loadRuntimeState() {
@@ -224,7 +220,7 @@ function snapshotRuntimeState() {
       provider: pane.provider,
       profileId: pane.profileId,
       label: pane.label,
-      url: normalizeRestoredUrl(wc?.getURL?.() || fallback?.url || pane.initialUrl, paneDefaultUrl(pane.provider)),
+      url: normalizeRestoredUrl(wc?.getURL?.() || fallback?.url || pane.initialUrl, paneDefaultUrl(pane.provider), pane.provider),
     };
   });
   const chatUrl = panes.find(pane => pane.id === 'chat')?.url || CHATGPT_URL;
@@ -563,9 +559,7 @@ function secureWebContents(key, view, partition) {
 
 
 function agentSessionToolPath() {
-  const configured = String(process.env.MCF_AGENT_SESSION_TOOL || '').trim();
-  if (configured) return configured;
-  return path.join(app.getPath('home'), '.local', 'bin', 'mcf-agent-session');
+  return resolveAgentSessionToolPath({ env: process.env, homeDir: app.getPath('home') });
 }
 
 async function runAgentSessionTool(args) {
@@ -1222,19 +1216,6 @@ async function waitForAssistantResult(
         generationFinished: false,
         generationActive: false,
         terminalSignal: 'assistant_interrupted',
-        linkedUserMessageId: snapshot.linkedUserMessageId ?? userMessageId ?? null,
-        interruptionText: snapshot.interruptionText ?? null,
-        url: snapshot.url ?? wc.getURL(),
-      };
-    }
-
-    if (snapshot?.interrupted) {
-      return {
-        ok: false,
-        interrupted: true,
-        generationFinished: false,
-        generationActive: false,
-        terminalSignal: 'assistant_interrupted',
         assistantMessageId: snapshot.assistantMessageId ?? assistantMessageId ?? null,
         linkedUserMessageId: snapshot.linkedUserMessageId ?? userMessageId ?? null,
         interruptionText: snapshot.interruptionText ?? null,
@@ -1813,18 +1794,15 @@ async function injectAgentBootstrap(wc, bootstrap) {
   if (!typed?.ok) return { ok: false, error: 'chat_native_insert_not_observed', typed };
 
   const sent = await wc.executeJavaScript(`(() => {
+    const findSend = ${findSendControl.toString()};
     const visible = (el) => {
       if (!el) return false;
       const r = el.getBoundingClientRect();
       const s = getComputedStyle(el);
-      return r.width > 10 && r.height > 10 && s.display !== 'none' && s.visibility !== 'hidden';
+      return r.width > 10 && r.height > 10 && s.display !== 'none' && s.visibility !== 'hidden'
+        && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
     };
-    const direct = document.querySelector('[data-testid="send-button"]');
-    const buttons = [...document.querySelectorAll('button')].filter(visible);
-    const send = direct || buttons.find((button) => {
-      const label = String(button.getAttribute('aria-label') || button.title || button.innerText || '').toLowerCase();
-      return (label.includes('send') || label.includes('enviar')) && !button.disabled;
-    });
+    const send = findSend(document);
     if (send && !send.disabled) {
       send.click();
       return {ok:true, method:'button'};
@@ -2080,7 +2058,7 @@ function createPaneView({ id, provider, profileId, label = '', url = '', legacyI
       autoplayPolicy: 'no-user-gesture-required',
     },
   });
-  const targetUrl = normalizeRestoredUrl(url, paneDefaultUrl(provider));
+  const targetUrl = normalizeRestoredUrl(url, paneDefaultUrl(provider), provider);
   paneRegistry.register({
     id, provider, profileId, partition, label: label || deriveLabelForPane(provider, targetUrl),
     initialUrl: targetUrl, view,
@@ -2142,8 +2120,8 @@ function createViews() {
   const saved = (id) => savedPanes.find(pane => pane?.id === id);
   const chatSaved = saved('chat');
   const workspaceSaved = saved('workspace');
-  const chatUrl = normalizeRestoredUrl(chatSaved?.url || restoredRuntimeState?.chat?.url, CHATGPT_URL);
-  const workspaceUrl = normalizeRestoredUrl(workspaceSaved?.url || restoredRuntimeState?.workspace?.url, WORKSPACE_URL);
+  const chatUrl = normalizeRestoredUrl(chatSaved?.url || restoredRuntimeState?.chat?.url, CHATGPT_URL, 'chatgpt');
+  const workspaceUrl = normalizeRestoredUrl(workspaceSaved?.url || restoredRuntimeState?.workspace?.url, WORKSPACE_URL, 'gemini');
 
   chatView = createPaneView({
     id: 'chat', provider: 'chatgpt', profileId: 'chat-main',
@@ -2381,10 +2359,6 @@ function createWindow() {
 }
 
 function activeWorkspaceWebContents() {
-  if (workspaceAuxWindow && !workspaceAuxWindow.isDestroyed()) {
-    const child = workspaceAuxWindow.webContents;
-    if (child && !child.isDestroyed()) return child;
-  }
   return workspaceView?.webContents ?? null;
 }
 
@@ -2442,7 +2416,7 @@ function createAdditionalPane(input = {}) {
   if (hasUrl && !rawUrl) {
     return { ok: false, error: 'invalid_url' };
   }
-  const url = normalizeRestoredUrl(rawUrl || input.url, paneDefaultUrl(provider));
+  const url = normalizeRestoredUrl(rawUrl || input.url, paneDefaultUrl(provider), provider);
   const id = 'pane-' + randomUUID().replaceAll('-', '').slice(0, 10);
   const label = String(input.label || deriveLabelForPane(provider, url)).trim().slice(0, 80);
   try {
@@ -2625,6 +2599,7 @@ handleTrusted('control:copy-catalog', () => {
 });
 
 handleTrusted('bridge:pause', () => {
+  if (!bridge) return { enabled: false, paused: false, host: '127.0.0.1', port: null, token: null, controlOwner };
   const state = bridge.setPaused(!bridge.paused);
   controlOwner = state.paused ? 'human' : 'agent';
   if (state.paused) agentActivePaneId = null;
@@ -2634,16 +2609,17 @@ handleTrusted('bridge:pause', () => {
 });
 
 handleTrusted('bridge:takeover', async (_event, desiredOwner = null) => {
+  if (!bridge) return { enabled: false, paused: false, host: '127.0.0.1', port: null, token: null, controlOwner };
   const targetOwner = desiredOwner === 'human' || desiredOwner === 'agent'
     ? desiredOwner
-    : (bridge?.paused ? 'agent' : 'human');
+    : (bridge.paused ? 'agent' : 'human');
 
   if (targetOwner === 'human') {
     const state = bridge.setPaused(true);
     controlOwner = 'human';
     agentActivePaneId = null;
     persistBridgeState(state);
-    bridge?.publishLiveEvent({
+    bridge.publishLiveEvent({
       type: 'CONTROL_TAKEOVER',
       source: 'CockpitUI',
       authority: 'human',
@@ -2654,13 +2630,13 @@ handleTrusted('bridge:takeover', async (_event, desiredOwner = null) => {
     return { ...state, controlOwner };
   }
 
-  if (bridge && !bridge.enabled) {
-    await bridge.start();
+  if (!bridge.getState().enabled) {
+    await bridge.start(controlSettings.preferredBridgePort);
   }
   const state = bridge.setPaused(false);
   controlOwner = 'agent';
   persistBridgeState(state);
-  bridge?.publishLiveEvent({
+  bridge.publishLiveEvent({
     type: 'CONTROL_HANDBACK',
     source: 'CockpitUI',
     authority: 'human',

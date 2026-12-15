@@ -14,3 +14,7 @@ test('electron package includes every runtime resource tree', () => {
 test('electron package includes the Multi-Chat operating documentation', () => {
   assert.ok(packagedPaths.has('docs/**/*'));
 });
+
+test('electron package excludes backup files from production bundles', () => {
+  assert.ok(packagedPaths.has('!**/*.bak'));
+});

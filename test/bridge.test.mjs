@@ -659,7 +659,9 @@ test('CR-01: unconfirmed delivery after one submit never resubmits or clicks Sto
   assert.equal(submitGuardCalls, 1);
   assert.equal(submitClicks, 1);
   assert.equal(stopClicks, 0);
-  assert.equal(verificationCalls, 20);
+  // Verification window is 55 attempts for every provider since the Muse
+  // web pane fix (slow render/navigation); it only observes, never resends.
+  assert.equal(verificationCalls, 55);
 });
 
 test('CR-14: Stop appearing after insert blocks submit without clicking it', async () => {
