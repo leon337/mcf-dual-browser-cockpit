@@ -22,6 +22,8 @@ import { observeTurns, observeTurnNodes, findSendControl } from './message-dom.m
 import { isAllowedNavigationUrl, windowOpenDecision } from './window-open-policy.mjs';
 import { normalizeProviderUrl } from './provider-url-policy.mjs';
 import { resolveAgentSessionToolPath } from './paths.mjs';
+import { normalizeNavigation, createSessionConfigurator } from './session-config.mjs';
+import { buildComposerPresenceProbe, buildSendActionProbe } from './dom-probes/composer.mjs';
 import {
   releaseClosedWindowPaneResources,
   reopenAfterWindowTeardown,
@@ -91,30 +93,6 @@ const viewState = {
   chat: { url: CHATGPT_URL, title: 'ChatGPT', loading: true, canGoBack: false, canGoForward: false },
   workspace: { url: WORKSPACE_URL, title: 'Workspace', loading: true, canGoBack: false, canGoForward: false },
 };
-
-function sanitizeFileName(name) {
-  return String(name || 'download').replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_').slice(0, 180);
-}
-
-function normalizeNavigation(input) {
-  const raw = String(input || '').trim();
-  if (!raw) return null;
-
-  if (/^https?:\/\//i.test(raw)) {
-    try {
-      const url = new URL(raw);
-      return ['http:', 'https:'].includes(url.protocol) ? url.href : null;
-    } catch {
-      return null;
-    }
-  }
-
-  if (/^[\w.-]+\.[a-z]{2,}(?:[/:?#].*)?$/i.test(raw)) {
-    try { return new URL(`https://${raw}`).href; } catch { return null; }
-  }
-
-  return `https://www.google.com/search?q=${encodeURIComponent(raw)}`;
-}
 
 function safeState(key, wc) {
   const history = wc.navigationHistory;
@@ -261,67 +239,12 @@ function scheduleRuntimeStatePersist(delay = 250) {
   }, delay);
 }
 
-function isTrustedMediaOrigin(rawUrl) {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
-    return (
-      host === 'gemini.google.com' ||
-      host.endsWith('.google.com') ||
-      host === 'chatgpt.com' ||
-      host.endsWith('.chatgpt.com') ||
-      host.endsWith('.openai.com') ||
-      host === 'claude.ai' ||
-      host.endsWith('.claude.ai') ||
-      host === 'muse.ai' ||
-      host.endsWith('.muse.ai')
-    );
-  } catch {
-    return false;
-  }
-}
-
-function configureSession(partition, { chat = false, provider = 'browser', workspace = false } = {}) {
-  const existing = persistentBrowserSessions.get(partition);
-  if (existing) return existing;
-  const ses = session.fromPartition(partition);
-  persistentBrowserSessions.set(partition, ses);
-
-  const currentUA = ses.getUserAgent();
-  if (currentUA.includes('Electron/')) {
-    ses.setUserAgent(currentUA.replace(/\sElectron\/[^\s]+/g, ''));
-  }
-
-  const allowedPermissions = new Set(['media', 'audioCapture', 'clipboard-sanitized-write', 'fullscreen']);
-
-  ses.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
-    if (!allowedPermissions.has(permission)) return false;
-    return isTrustedMediaOrigin(requestingOrigin || webContents?.getURL?.());
-  });
-
-  ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
-    if (!allowedPermissions.has(permission)) {
-      callback(false);
-      return;
-    }
-    const targetUrl = details?.requestingUrl || webContents?.getURL?.();
-    callback(isTrustedMediaOrigin(targetUrl));
-  });
-
-  const downloadDir = path.join(app.getPath('downloads'), workspace ? 'MCF-Workspace' : provider === 'gemini' ? 'MCF-Gemini' : provider === 'chatgpt' ? 'MCF-ChatGPT' : 'MCF-Browser');
-  ses.on('will-download', (_event, item) => {
-    mkdirSync(downloadDir, { recursive: true });
-    const filename = sanitizeFileName(item.getFilename());
-    item.setSavePath(path.join(downloadDir, filename));
-    emitBridgeEvent({ level: 'info', message: `Download: ${filename}` });
-    item.once('done', (_e, state) => {
-      emitBridgeEvent({ level: state === 'completed' ? 'ok' : 'error', message: `Download ${state}: ${filename}` });
-    });
-  });
-
-  return ses;
-}
+const configureSession = createSessionConfigurator({
+  session,
+  app,
+  persistentBrowserSessions,
+  emitBridgeEvent,
+});
 
 async function inspectPaneAuth(paneId) {
   const id = paneRegistry.resolveId(paneId) || paneId;
@@ -1700,22 +1623,10 @@ function sleep(ms) {
 
 async function waitForChatComposer(wc, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
+  const probe = buildComposerPresenceProbe();
   while (Date.now() < deadline) {
     if (wc.isDestroyed()) return false;
-    const found = await wc.executeJavaScript(`(() => {
-      const visible = (el) => {
-        if (!el) return false;
-        const r = el.getBoundingClientRect();
-        const s = getComputedStyle(el);
-        return r.width > 20 && r.height > 10 && s.display !== 'none' && s.visibility !== 'hidden';
-      };
-      const nodes = [
-        document.querySelector('#prompt-textarea'),
-        document.querySelector('textarea'),
-        ...document.querySelectorAll('[contenteditable="true"]')
-      ].filter(Boolean);
-      return nodes.some(visible);
-    })()`, true).catch(() => false);
+    const found = await wc.executeJavaScript(probe, true).catch(() => false);
     if (found) return true;
     await sleep(500);
   }
@@ -1793,28 +1704,7 @@ async function injectAgentBootstrap(wc, bootstrap) {
 
   if (!typed?.ok) return { ok: false, error: 'chat_native_insert_not_observed', typed };
 
-  const sent = await wc.executeJavaScript(`(() => {
-    const findSend = ${findSendControl.toString()};
-    const visible = (el) => {
-      if (!el) return false;
-      const r = el.getBoundingClientRect();
-      const s = getComputedStyle(el);
-      return r.width > 10 && r.height > 10 && s.display !== 'none' && s.visibility !== 'hidden'
-        && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
-    };
-    const send = findSend(document);
-    if (send && !send.disabled) {
-      send.click();
-      return {ok:true, method:'button'};
-    }
-    const composer = document.querySelector('#prompt-textarea') || document.querySelector('textarea') || [...document.querySelectorAll('[contenteditable="true"]')].find(visible);
-    const form = composer?.closest('form');
-    if (form?.requestSubmit) {
-      form.requestSubmit();
-      return {ok:true, method:'form'};
-    }
-    return {ok:false,error:'chat_send_control_not_found'};
-  })()`, true);
+  const sent = await wc.executeJavaScript(buildSendActionProbe({ blockOnActiveGeneration: false }), true);
 
   if (!sent?.ok) return sent ?? { ok: false, error: 'chat_send_failed' };
 
@@ -2050,6 +1940,9 @@ function createPaneView({ id, provider, profileId, label = '', url = '', legacyI
   const view = new WebContentsView({
     webPreferences: {
       partition,
+      // Panes fora do palco nao podem ter timers/rAF estrangulados:
+      // sem isso o envio fica preso em "enviando" ate um clique no painel.
+      backgroundThrottling: false,
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,

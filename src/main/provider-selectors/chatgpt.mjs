@@ -1,0 +1,21 @@
+export const CHATGPT_SELECTORS = Object.freeze({
+  version: '2026.1',
+  provider: 'chatgpt',
+  composer: Object.freeze(['#prompt-textarea', 'textarea', '[contenteditable="true"]']),
+  sendButton: '[data-testid="send-button"]',
+  userTurnModern: '[data-user-message-bubble]',
+  userTurnLegacy: '[data-message-author-role="user"]',
+  turnUnitModern: '[data-content-search-unit-key]',
+  turnContainer: 'section[data-testid^="conversation-turn-"], [data-turn-key]',
+  modeRadio: 'button[role="radio"]',
+  modeLabels: Object.freeze({ chat: 'Chat', work: 'Work' }),
+  finalActionKeywords: Object.freeze([
+    'copy',
+    'copiar',
+    'copy-turn-action-button',
+    'add to library',
+    'adicionar à biblioteca',
+    'open editor',
+    'abrir editor',
+  ]),
+});

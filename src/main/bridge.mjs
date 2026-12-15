@@ -11,225 +11,25 @@ import { buildRuntimeDiscovery } from './runtime-discovery.mjs';
 import { buildControlCatalog } from './control-catalog.mjs';
 import { AUTH_PROBE_SCRIPT, classifyAuthSurface } from './auth-detector.mjs';
 import { resolvePythonExecutable } from './paths.mjs';
+import {
+  ORCA_ATSPI_SNAPSHOT_SCRIPT,
+  normalizePaneTarget,
+  providerDomPane,
+  messageInput,
+  json,
+  readJson,
+  pageSelectorScript,
+} from './bridge-http.mjs';
+import { detectComposerBlockReason } from './provider-selectors/index.mjs';
+import {
+  buildComposerReadinessProbe,
+  buildDraftCleanupProbe,
+  buildInsertVerificationProbe,
+  buildSendActionProbe,
+  buildPostSendCheckProbe,
+} from './dom-probes/composer.mjs';
 
 const execFileAsync = promisify(execFile);
-
-const ORCA_ATSPI_SNAPSHOT_SCRIPT = String.raw`
-import json, sys
-title = sys.argv[1] if len(sys.argv) > 1 else ""
-
-try:
-    import pyatspi
-except Exception:
-    print(json.dumps({"available": False, "error": "pyatspi_unavailable"}))
-    raise SystemExit(0)
-
-def children(node):
-    try:
-        count = min(max(int(node.childCount), 0), 200)
-    except Exception:
-        return []
-    result = []
-    for index in range(count):
-        try:
-            child = node.getChildAtIndex(index)
-            if child is not None:
-                result.append(child)
-        except Exception:
-            pass
-    return result
-
-def role_name(node):
-    try:
-        return str(node.getRoleName() or "")
-    except Exception:
-        return ""
-
-def node_name(node, field):
-    try:
-        return str(getattr(node, field, "") or "")
-    except Exception:
-        return ""
-
-root = pyatspi.Registry.getDesktop(0)
-app = None
-try:
-    app_count = int(root.childCount)
-except Exception:
-    app_count = 0
-for index in range(min(max(app_count, 0), 200)):
-    try:
-        candidate = root.getChildAtIndex(index)
-        if candidate is not None and "mcf-dual-browser" in node_name(candidate, "name").lower():
-            app = candidate
-            break
-    except Exception:
-        pass
-
-if app is None:
-    print(json.dumps({"available": True, "matched": False, "error": "dual_browser_app_not_found", "frameCandidates": [], "nodes": []}))
-    raise SystemExit(0)
-
-frame_candidates = []
-target = None
-stack = [(app, 0)]
-visited = 0
-while stack and visited < 5000:
-    node, depth = stack.pop()
-    visited += 1
-    role = role_name(node)
-    name = node_name(node, "name")
-    if role == "frame":
-        if len(frame_candidates) < 30:
-            frame_candidates.append(name[:200])
-        if name == title:
-            target = node
-            break
-    if depth < 50:
-        for child in reversed(children(node)):
-            stack.append((child, depth + 1))
-
-if target is None:
-    print(json.dumps({"available": True, "matched": False, "error": "browser_frame_not_found", "frameCandidates": frame_candidates, "nodes": []}))
-    raise SystemExit(0)
-
-nodes = []
-stack = [(target, None, 0)]
-while stack and len(nodes) < 1500:
-    node, parent_id, depth = stack.pop()
-    node_id = len(nodes) + 1
-    nodes.append({
-        "id": node_id,
-        "parentId": parent_id,
-        "role": role_name(node)[:100],
-        "name": node_name(node, "name")[:1000],
-        "description": node_name(node, "description")[:400],
-        "depth": depth,
-    })
-    if depth < 50:
-        for child in reversed(children(node)):
-            stack.append((child, node_id, depth + 1))
-
-print(json.dumps({
-    "available": True,
-    "matched": True,
-    "frameName": title,
-    "nodes": nodes,
-    "count": len(nodes),
-    "truncated": bool(stack),
-    "frameCandidates": frame_candidates,
-}, ensure_ascii=False))
-`;
-
-const MAX_BODY = 1024 * 1024;
-const MAX_MESSAGE = 16000;
-
-function normalizePaneTarget(value) {
-  const key = typeof value === 'string' ? value.trim().toLowerCase() : '';
-  if (['chat', 'emilly', 'emily'].includes(key)) return 'chat';
-  if (['workspace', 'sophia', 'sofia'].includes(key)) return 'workspace';
-  return /^[a-z0-9][a-z0-9-]{0,47}$/.test(key) ? key : null;
-}
-
-function providerDomPane(provider, fallbackPane = 'chat') {
-  return provider === 'gemini' ? 'workspace'
-    : provider === 'chatgpt' ? 'chat'
-      : fallbackPane;
-}
-
-function messageInput(body) {
-  const message = typeof body?.message === 'string' ? body.message.trim() : '';
-  if (!message || message.length > MAX_MESSAGE) return null;
-  return message;
-}
-
-
-function json(res, status, payload) {
-  const body = JSON.stringify(payload);
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'content-length': Buffer.byteLength(body),
-    'cache-control': 'no-store',
-    'x-content-type-options': 'nosniff',
-  });
-  res.end(body);
-}
-
-function readJson(req) {
-  return new Promise((resolve, reject) => {
-    let size = 0;
-    const chunks = [];
-    req.on('data', (chunk) => {
-      size += chunk.length;
-      if (size > MAX_BODY) {
-        reject(new Error('request_too_large'));
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      if (chunks.length === 0) return resolve({});
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-      } catch {
-        reject(new Error('invalid_json'));
-      }
-    });
-    req.on('error', reject);
-  });
-}
-
-function pageSelectorScript() {
-  return `(() => {
-    const esc = (v) => (globalThis.CSS?.escape ? CSS.escape(v) : String(v).replace(/[^a-zA-Z0-9_-]/g, '\\$&'));
-    const makeSelector = (el) => {
-      if (!(el instanceof Element)) return null;
-      if (el.id) return '#' + esc(el.id);
-      const parts = [];
-      let node = el;
-      for (let depth = 0; node && node.nodeType === 1 && depth < 5; depth += 1) {
-        let part = node.tagName.toLowerCase();
-        const stableClasses = [...node.classList].filter(c => c && c.length < 48 && !/^(css-|sc-|jsx-)/.test(c)).slice(0,2);
-        if (stableClasses.length) part += '.' + stableClasses.map(esc).join('.');
-        const parent = node.parentElement;
-        if (parent) {
-          const siblings = [...parent.children].filter(x => x.tagName === node.tagName);
-          if (siblings.length > 1) part += ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')';
-        }
-        parts.unshift(part);
-        const candidate = parts.join(' > ');
-        try { if (document.querySelectorAll(candidate).length === 1) return candidate; } catch {}
-        node = parent;
-      }
-      return parts.join(' > ');
-    };
-    const visible = (el) => {
-      const r = el.getBoundingClientRect();
-      const s = getComputedStyle(el);
-      return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
-    };
-    const nodes = [...document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"],[contenteditable="true"]')]
-      .filter(visible)
-      .slice(0, 250)
-      .map((el, index) => {
-        const r = el.getBoundingClientRect();
-        return {
-          index,
-          tag: el.tagName.toLowerCase(),
-          type: el.getAttribute('type') || null,
-          role: el.getAttribute('role') || null,
-          text: (['INPUT','TEXTAREA','SELECT'].includes(el.tagName) || el.isContentEditable ? '' : (el.innerText || '')).trim().slice(0, 240),
-          ariaLabel: el.getAttribute('aria-label'),
-          placeholder: el.getAttribute('placeholder'),
-          href: el.href || null,
-          selector: makeSelector(el),
-          rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) }
-        };
-      });
-    return { url: location.href, title: document.title, nodes };
-  })()`;
-}
 
 export class LocalAgentBridge {
   constructor({
@@ -731,48 +531,7 @@ export class LocalAgentBridge {
       };
     }
 
-    return wc.executeJavaScript(`(() => {
-      const MCF_MESSAGE_COMPOSER_READINESS = true;
-      const isStopControl = ${isGenerationStopControl.toString()};
-      const visible = (el) => {
-        if (!el) return false;
-        const r = el.getBoundingClientRect();
-        const s = getComputedStyle(el);
-        return r.width > 20 && r.height > 10
-          && s.display !== 'none'
-          && s.visibility !== 'hidden';
-      };
-      const composer = [
-        document.querySelector('#prompt-textarea'),
-        document.querySelector('textarea'),
-        ...document.querySelectorAll('[contenteditable="true"]'),
-      ].filter(Boolean).find(visible) || null;
-      const stopControl = [...document.querySelectorAll('button')].find(button =>
-        visible(button) && isStopControl({
-          ariaLabel: button.getAttribute('aria-label'),
-          testId: button.getAttribute('data-testid'),
-          title: button.title,
-          text: button.innerText,
-        })
-      ) || null;
-      const composerEditable = Boolean(composer)
-        && composer.getAttribute('aria-disabled') !== 'true'
-        && composer.getAttribute('contenteditable') !== 'false'
-        && composer.disabled !== true
-        && composer.readOnly !== true
-        && (composer.isContentEditable || 'value' in composer);
-      return {
-        ok: Boolean(composer) && composerEditable && !stopControl,
-        composerPresent: Boolean(composer),
-        composerEditable,
-        generationActive: Boolean(stopControl),
-        stopControl: stopControl ? {
-          ariaLabel: stopControl.getAttribute('aria-label') || null,
-          testId: stopControl.getAttribute('data-testid') || null,
-          title: stopControl.title || null,
-        } : null,
-      };
-    })()`, true).catch(error => ({
+    return wc.executeJavaScript(buildComposerReadinessProbe(), true).catch(error => ({
       ok: false,
       composerPresent: false,
       composerEditable: false,
@@ -806,78 +565,39 @@ export class LocalAgentBridge {
     };
   }
 
+
+  // Apos alternar de painel, a pagina pode ainda estar carregando/renderizando.
+  // Enviar nesse estado deixa a mensagem pendente e bloqueia por reconciliacao:
+  // espera load completo + readyState complete + visivel, estavel por 2 polls.
+  async #waitForPanePageLoaded(wc, timeoutMs = 15000) {
+    if (typeof wc?.isLoading !== 'function') return { ok: true };
+    const deadline = Date.now() + timeoutMs;
+    let stablePolls = 0;
+    while (Date.now() < deadline) {
+      if (!wc || wc.isDestroyed?.()) return { ok: false, error: 'message_target_unavailable' };
+      let state = null;
+      try {
+        state = await wc.executeJavaScript(
+          "(() => ({ readyState: document.readyState, visibility: document.visibilityState }))()",
+          true,
+        );
+      } catch { state = null; }
+      const loaded = wc.isLoading?.() !== true
+        && (!state?.readyState || state.readyState === 'complete')
+        && state?.visibility !== 'hidden';
+      stablePolls = loaded ? stablePolls + 1 : 0;
+      if (stablePolls >= 2) return { ok: true };
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    return { ok: false, error: 'pane_page_load_timeout' };
+  }
+
   async #cleanupComposerDraft(wc) {
     if (!wc || wc.isDestroyed?.() || typeof wc.executeJavaScript !== 'function') {
       return { ok: false, cleaned: false, error: 'draft_cleanup_target_unavailable' };
     }
 
-    const result = await wc.executeJavaScript(`(async () => {
-      const MCF_DRAFT_CLEANUP = true;
-      const visible = (el) => {
-        if (!el) return false;
-        const r = el.getBoundingClientRect();
-        const s = getComputedStyle(el);
-        return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
-      };
-      const findComposer = () => document.querySelector('#prompt-textarea')
-        || document.querySelector('textarea')
-        || [...document.querySelectorAll('[contenteditable="true"]')].find(visible);
-      const composer = findComposer();
-      if (!composer) return { ok:true, cleaned:true, remainingLength:0, absent:true };
-
-      const readText = () => String(
-        composer.innerText
-        || composer.value
-        || composer.textContent
-        || ''
-      ).trim();
-
-      try {
-        composer.focus();
-        if (composer.isContentEditable) {
-          const selection = window.getSelection();
-          const range = document.createRange();
-          range.selectNodeContents(composer);
-          selection.removeAllRanges();
-          selection.addRange(range);
-          try { document.execCommand('delete', false); } catch {}
-          if (readText()) {
-            composer.replaceChildren();
-            composer.dispatchEvent(new InputEvent('input', {
-              bubbles: true,
-              inputType: 'deleteContentBackward',
-              data: null,
-            }));
-          }
-        } else if ('value' in composer) {
-          const proto = Object.getPrototypeOf(composer);
-          const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
-          if (descriptor?.set) descriptor.set.call(composer, '');
-          else composer.value = '';
-          composer.dispatchEvent(new InputEvent('input', {
-            bubbles: true,
-            inputType: 'deleteContentBackward',
-            data: null,
-          }));
-          composer.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-      } catch (error) {
-        return {
-          ok:false,
-          cleaned:false,
-          error:String(error?.message || error),
-          remainingLength:readText().length,
-        };
-      }
-
-      await new Promise(resolve => setTimeout(resolve, 80));
-      const remainingLength = readText().length;
-      return {
-        ok: remainingLength === 0,
-        cleaned: remainingLength === 0,
-        remainingLength,
-      };
-    })()`, true).catch(error => ({
+    const result = await wc.executeJavaScript(buildDraftCleanupProbe(), true).catch(error => ({
       ok: false,
       cleaned: false,
       error: String(error?.message || error),
@@ -906,6 +626,16 @@ export class LocalAgentBridge {
           retrySafe: false, recoveryRequired: true, resent: false };
       }
     }
+
+    // Traz o painel ao palco e foca o webContents antes de digitar/enviar:
+    // painel oculto sem foco deixa a mensagem presa em "enviando".
+    try { await this.focusPane?.({ pane, fromAgent: true }); } catch {}
+    try { wc.focus?.(); } catch {}
+    const pageLoaded = await this.#waitForPanePageLoaded(wc);
+    if (!pageLoaded?.ok) {
+      return { ok: false, pane, error: pageLoaded?.error ?? 'pane_page_load_timeout' };
+    }
+    await new Promise(resolve => setTimeout(resolve, 400));
 
     const readiness = await this.#waitForMessageComposerReady(wc);
     if (!readiness?.ok) {
@@ -1010,25 +740,8 @@ export class LocalAgentBridge {
         };
       }
 
-      const blockReason = (() => {
-        let node = composer;
-        while (node) {
-          const fiberKey = Object.keys(node).find(key => key.startsWith('__reactFiber$'));
-          if (fiberKey) {
-            let fiber = node[fiberKey];
-            let depth = 0;
-            while (fiber && depth < 35) {
-              const props = fiber.memoizedProps;
-              const reason = props?.disableReason ?? props?.disabledReason;
-              if (typeof reason === 'string' && reason) return reason;
-              fiber = fiber.return;
-              depth += 1;
-            }
-          }
-          node = node.parentElement;
-        }
-        return null;
-      })();
+      const detectBlockReason = ${detectComposerBlockReason.toString()};
+      const blockReason = detectBlockReason(composer);
       if (blockReason === 'rate_limit_hard_block') return { ok:false, error:blockReason };
 
       composer.focus();
@@ -1070,24 +783,7 @@ export class LocalAgentBridge {
     }
     await new Promise(resolve => setTimeout(resolve, 120));
 
-    const typed = await wc.executeJavaScript(`(() => {
-      const MCF_MESSAGE_INSERT_VERIFICATION = true;
-      const expected = ${JSON.stringify(message)};
-      const composer = document.querySelector('#prompt-textarea')
-        || document.querySelector('textarea')
-        || document.querySelector('[contenteditable="true"]');
-      const normalize = value => String(value || '').replace(/\\s+/g, ' ').trim();
-      const actual = composer
-        ? normalize(composer.innerText || composer.value || composer.textContent || '')
-        : '';
-      const normalizedExpected = normalize(expected);
-      return {
-        ok: Boolean(composer) && actual === normalizedExpected,
-        composerPresent: Boolean(composer),
-        actualLength: actual.length,
-        expectedLength: normalizedExpected.length,
-      };
-    })()`, true).catch(error => ({
+    const typed = await wc.executeJavaScript(buildInsertVerificationProbe(message), true).catch(error => ({
       ok: false,
       composerPresent: false,
       actualLength: null,
@@ -1104,43 +800,7 @@ export class LocalAgentBridge {
       };
     }
 
-    const sent = await wc.executeJavaScript(`(() => {
-      const isStopControl = ${isGenerationStopControl.toString()};
-      const findSend = ${findSendControl.toString()};
-      const visible = (el) => {
-        if (!el) return false;
-        const r = el.getBoundingClientRect();
-        const s = getComputedStyle(el);
-        return r.width > 10 && r.height > 10 && s.display !== 'none'
-          && s.visibility !== 'hidden'
-          && r.bottom > 0 && r.right > 0
-          && r.top < innerHeight && r.left < innerWidth;
-      };
-      const buttons = [...document.querySelectorAll('button')].filter(visible);
-      const stopControl = buttons.find(button => isStopControl({
-        ariaLabel: button.getAttribute('aria-label'),
-        testId: button.getAttribute('data-testid'),
-        title: button.title,
-        text: button.innerText,
-      }));
-      if (stopControl) {
-        return { ok:false, error:'message_send_blocked_generation_active' };
-      }
-      const send = findSend(document);
-      if (send && !send.disabled) {
-        send.click();
-        return { ok:true, method:'button' };
-      }
-      const composer = document.querySelector('#prompt-textarea')
-        || document.querySelector('textarea')
-        || [...document.querySelectorAll('[contenteditable="true"]')].find(visible);
-      const form = composer?.closest('form');
-      if (form?.requestSubmit) {
-        form.requestSubmit();
-        return { ok:true, method:'form' };
-      }
-      return { ok:false, error:'chat_send_control_not_found' };
-    })()`, true);
+    const sent = await wc.executeJavaScript(buildSendActionProbe({ blockOnActiveGeneration: true }), true);
 
     if (!sent?.ok) {
       const cleanup = await this.#cleanupComposerDraft(wc);
@@ -1241,28 +901,7 @@ export class LocalAgentBridge {
     }
 
     await new Promise(resolve => setTimeout(resolve, 500));
-    const postSend = await wc.executeJavaScript(`(() => {
-      const expected = ${JSON.stringify(message)};
-      const composer = document.querySelector('#prompt-textarea')
-        || document.querySelector('textarea')
-        || document.querySelector('[contenteditable="true"]');
-      const text = composer ? String(composer.innerText || composer.value || composer.textContent || '').trim() : '';
-      const normalize = value => String(value || '').replace(/\\s+/g, ' ').trim();
-      const normalizedText = normalize(text);
-      const normalizedExpected = normalize(expected);
-      const expectedProbe = normalizedExpected.slice(0, 180);
-      const automationResidual = Boolean(normalizedText) && (
-        normalizedText === normalizedExpected
-        || (expectedProbe && normalizedText.includes(expectedProbe))
-        || /MCF MISSION|parentMissionId|MCF-AGENT-LIFECYCLE|MCF_AGENT_|MCF_MISSION_/i.test(normalizedText)
-      );
-      return {
-        ok: true,
-        composerEmpty: normalizedText.length === 0,
-        composerTextLength: normalizedText.length,
-        automationResidual,
-      };
-    })()`, true).catch(error => ({
+    const postSend = await wc.executeJavaScript(buildPostSendCheckProbe(message), true).catch(error => ({
       ok: false,
       composerEmpty: false,
       composerTextLength: null,
