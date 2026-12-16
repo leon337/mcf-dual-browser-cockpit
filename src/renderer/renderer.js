@@ -273,14 +273,22 @@ function renderPaneGrid(panes, stageMeta = null) {
     const isVisible = visibleStageIds.includes(id);
     const isAgent = agentActivePaneId === id;
     const isAuth = Boolean(pane.requiresAuth || states[id]?.requiresAuth);
-    const tab = element('div', `stage-tab ${isVisible ? 'visible' : ''} ${isAgent ? 'agent-active' : ''} ${isAuth ? 'auth-required' : ''}`);
+    const isSuspended = pane.suspended === true;
+    const tab = element('div', `stage-tab ${isVisible ? 'visible' : ''} ${isAgent ? 'agent-active' : ''} ${isAuth ? 'auth-required' : ''} ${isSuspended ? 'suspended' : ''}`);
     tab.dataset.focusPane = id;
-    tab.title = `${pane.label || id}${pane.url ? ' · ' + pane.url : ''}`;
+    tab.title = `${pane.label || id}${isSuspended ? ' · suspenso (clique para retomar)' : ''}${pane.url ? ' · ' + pane.url : ''}`;
     const dot = element('span', `dot ${isAgent ? 'ok' : isAuth ? 'warn' : isVisible ? 'warn' : ''}`);
     const lbl = element('span', 'stage-tab-label', pane.label || id);
     const tabAuth = element('span', `stage-tab-auth ${isAuth ? '' : 'hidden'}`, 'LOGIN');
     tabAuth.dataset.tabAuthFor = id;
     tab.append(dot, lbl, tabAuth);
+    if (!['chat', 'workspace'].includes(id) && !isSuspended) {
+      const suspendBtn = element('button', 'stage-tab-suspend', '⏸');
+      suspendBtn.type = 'button';
+      suspendBtn.title = 'Suspender painel (libera memória; clique na aba retoma)';
+      suspendBtn.dataset.suspendPane = id;
+      tab.append(suspendBtn);
+    }
     if (!['chat', 'workspace'].includes(id)) {
       const closeBtn = element('button', 'stage-tab-close', '×');
       closeBtn.type = 'button';
@@ -703,6 +711,15 @@ document.querySelectorAll('[data-stage-mode]').forEach(btn => {
 });
 
 cockpitWorkspace.addEventListener('click', async event => {
+  const suspendButton = event.target.closest('[data-suspend-pane]');
+  if (suspendButton) {
+    event.stopPropagation();
+    const result = await api.browser.suspendPane(suspendButton.dataset.suspendPane);
+    if (!result?.ok) return setToast(result?.error || 'Não foi possível suspender o painel.', 'error');
+    renderPaneGrid(result.states || [], result.stage || null);
+    setToast('Painel suspenso; memória liberada, login preservado.', 'ok');
+    return;
+  }
   const closeButton = event.target.closest('[data-close-pane]');
   if (closeButton) {
     event.stopPropagation();

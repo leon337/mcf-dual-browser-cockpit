@@ -456,6 +456,19 @@
       "authority": "trusted-renderer",
       "risk": "closes-browser-surface",
       "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "[data-suspend-pane]",
+      "selector": "[data-suspend-pane]",
+      "tag": "button",
+      "label": "Suspender painel adicional (libera memoria, login preservado)",
+      "native": true,
+      "visibleConditional": true,
+      "action": "pane.suspend",
+      "channel": "pane:suspend",
+      "authority": "trusted-renderer",
+      "risk": "closes-browser-surface",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
     }
   ],
   "ipcChannels": [
@@ -646,6 +659,22 @@
     {
       "channel": "workspace:capture",
       "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "pane:suspend",
+      "exposedTo": "trusted local renderer via window.cockpit.browser",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "pane:resume",
+      "exposedTo": "trusted local renderer via window.cockpit.browser",
       "method": "ipcRenderer.invoke",
       "authorization": "senderFrame+mainWindow.webContents",
       "httpCallable": false,

@@ -6,6 +6,9 @@ export const DEFAULT_CONTROL_SETTINGS = Object.freeze({
   defaultLayout: 'balanced',
   refreshIntervalMs: 3000,
   eventLimit: 50,
+  // Boot leve (#603): restore only core+pinned+visible panes live;
+  // the rest restore suspended and recreate on focus.
+  lazyRestorePanes: true,
 });
 
 const LAYOUTS = new Set(['balanced', 'leandro', 'mestre']);
@@ -32,6 +35,9 @@ export function normalizeControlSettings(input = {}) {
     eventLimit: EVENT_LIMITS.has(value.eventLimit)
       ? value.eventLimit
       : DEFAULT_CONTROL_SETTINGS.eventLimit,
+    lazyRestorePanes: typeof value.lazyRestorePanes === 'boolean'
+      ? value.lazyRestorePanes
+      : DEFAULT_CONTROL_SETTINGS.lazyRestorePanes,
   };
 }
 
@@ -55,6 +61,9 @@ export function validateControlSettings(input) {
   }
   if (!EVENT_LIMITS.has(input.eventLimit)) {
     return { ok: false, error: 'eventLimit_invalid' };
+  }
+  if (input.lazyRestorePanes !== undefined && typeof input.lazyRestorePanes !== 'boolean') {
+    return { ok: false, error: 'lazyRestorePanes_must_be_boolean' };
   }
   return { ok: true, settings: normalizeControlSettings(input) };
 }
