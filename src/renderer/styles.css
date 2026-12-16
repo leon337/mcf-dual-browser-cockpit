@@ -723,6 +723,12 @@ body.control-mode .statusbar .dot { box-shadow: none; }
   cursor: pointer;
 }
 .stage-tab-close:hover { color: #ff99a2; }
+.stage-tab.suspended { opacity: .55; border-style: dashed; }
+.stage-tab-suspend {
+  border: 0; background: transparent; color: #8fa3bd;
+  font-size: 10px; line-height: 1; padding: 0 2px; cursor: pointer;
+}
+.stage-tab-suspend:hover { color: #ffd479; }
 .stage-mode-group {
   display: inline-flex;
   gap: 3px;

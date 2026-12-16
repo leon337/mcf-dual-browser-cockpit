@@ -13,6 +13,7 @@ test('control settings expose safe, deterministic defaults', () => {
     defaultLayout: 'balanced',
     refreshIntervalMs: 3000,
     eventLimit: 50,
+    lazyRestorePanes: true,
   });
 });
 
@@ -31,6 +32,7 @@ test('control settings accept all supported preferences', () => {
     defaultLayout: 'mestre',
     refreshIntervalMs: 5000,
     eventLimit: 100,
+    lazyRestorePanes: true,
   });
 });
 

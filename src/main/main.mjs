@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { PaneRegistry, MAX_PANES_PER_INSTANCE, SUPPORTED_PROVIDERS, SHARED_WORKSPACE_PARTITION } from './pane-registry.mjs';
 import { normalizeStageMode, stageSlotCapacity } from './pane-layout.mjs';
 import { applyPaneViewBounds } from './pane-view-bounds.mjs';
+import { suspensionBlockReason, planBootPanes } from './pane-suspension.mjs';
 import { AUTH_PROBE_SCRIPT, classifyAuthSurface } from './auth-detector.mjs';
 import { observeTurns, observeTurnNodes, findSendControl } from './message-dom.mjs';
 import { isAllowedNavigationUrl, windowOpenDecision } from './window-open-policy.mjs';
@@ -198,7 +199,10 @@ function snapshotRuntimeState() {
       provider: pane.provider,
       profileId: pane.profileId,
       label: pane.label,
-      url: normalizeRestoredUrl(wc?.getURL?.() || fallback?.url || pane.initialUrl, paneDefaultUrl(pane.provider), pane.provider),
+      suspended: pane.suspended === true,
+      url: normalizeRestoredUrl(
+        wc?.getURL?.() || (pane.suspended ? pane.initialUrl : fallback?.url || pane.initialUrl),
+        paneDefaultUrl(pane.provider), pane.provider),
     };
   });
   const chatUrl = panes.find(pane => pane.id === 'chat')?.url || CHATGPT_URL;
@@ -1923,19 +1927,9 @@ function getStageState() {
   };
 }
 
-function createPaneView({ id, provider, profileId, label = '', url = '', legacyId = null }) {
-  if (!SUPPORTED_PROVIDERS.includes(provider)) throw new Error('unsupported_provider');
-  if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(String(id || ''))) throw new Error('invalid_pane_id');
-  if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(String(profileId || ''))) throw new Error('invalid_profile_id');
-  const registeredPanes = paneRegistry.list();
-  if (registeredPanes.some(pane => pane.id === id)) throw new Error('pane_already_registered');
+function instantiatePaneView({ id, provider, profileId, url, legacyId = null }) {
   const partition = panePartition(profileId, legacyId);
   const isSharedWorkspace = partition === SHARED_WORKSPACE_PARTITION && (provider === 'web' || provider === 'gemini');
-  if (!isSharedWorkspace && registeredPanes.some(pane => pane.profileId === profileId && pane.provider !== provider)) {
-    throw new Error('profile_provider_mismatch');
-  }
-  if (profileId === 'chat-main' && provider !== 'chatgpt') throw new Error('profile_provider_mismatch');
-  if (profileId === 'gemini-main' && provider !== 'gemini') throw new Error('profile_provider_mismatch');
   configureSession(partition, { chat: provider === 'chatgpt', provider, workspace: legacyId === 'workspace' || isSharedWorkspace });
   const view = new WebContentsView({
     webPreferences: {
@@ -1951,17 +1945,52 @@ function createPaneView({ id, provider, profileId, label = '', url = '', legacyI
       autoplayPolicy: 'no-user-gesture-required',
     },
   });
+  paneViews.set(id, view);
+  paneRegistry.attachView(id, view);
+  secureWebContents(id, view, partition);
+  mainWindow.contentView.addChildView(view);
+  view.webContents.loadURL(url).catch((error) => {
+    emitBridgeEvent({ level: 'error', message: `${id}: ${error.message}` });
+  });
+  return view;
+}
+
+function createPaneView({ id, provider, profileId, label = '', url = '', legacyId = null, suspended = false }) {
+  if (!SUPPORTED_PROVIDERS.includes(provider)) throw new Error('unsupported_provider');
+  if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(String(id || ''))) throw new Error('invalid_pane_id');
+  if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(String(profileId || ''))) throw new Error('invalid_profile_id');
+  const registeredPanes = paneRegistry.list();
+  if (registeredPanes.some(pane => pane.id === id)) throw new Error('pane_already_registered');
+  const partition = panePartition(profileId, legacyId);
+  const isSharedWorkspace = partition === SHARED_WORKSPACE_PARTITION && (provider === 'web' || provider === 'gemini');
+  if (!isSharedWorkspace && registeredPanes.some(pane => pane.profileId === profileId && pane.provider !== provider)) {
+    throw new Error('profile_provider_mismatch');
+  }
+  if (profileId === 'chat-main' && provider !== 'chatgpt') throw new Error('profile_provider_mismatch');
+  if (profileId === 'gemini-main' && provider !== 'gemini') throw new Error('profile_provider_mismatch');
   const targetUrl = normalizeRestoredUrl(url, paneDefaultUrl(provider), provider);
   paneRegistry.register({
     id, provider, profileId, partition, label: label || deriveLabelForPane(provider, targetUrl),
-    initialUrl: targetUrl, view,
+    initialUrl: targetUrl, view: null, suspended: suspended === true,
   });
-  paneViews.set(id, view);
-  secureWebContents(id, view, partition);
-  mainWindow.contentView.addChildView(view);
-  view.webContents.loadURL(targetUrl).catch((error) => {
-    emitBridgeEvent({ level: 'error', message: `${id}: ${error.message}` });
+  if (suspended === true) return null;
+  return instantiatePaneView({ id, provider, profileId, url: targetUrl, legacyId });
+}
+
+// Recreate a suspended pane's view on focus. The persistent partition
+// keeps cookies/session, so the login survives suspension.
+function resumePaneView(id) {
+  const pane = paneRegistry.describe(id);
+  if (!pane) return null;
+  const existing = paneViews.get(id);
+  if (existing && !existing.webContents.isDestroyed()) return existing;
+  const url = normalizeRestoredUrl(pane.initialUrl, paneDefaultUrl(pane.provider), pane.provider);
+  const view = instantiatePaneView({
+    id, provider: pane.provider, profileId: pane.profileId, url,
+    legacyId: id === 'chat' || id === 'workspace' ? id : null,
   });
+  viewState[id] = { url, title: pane.label || id, loading: true, canGoBack: false, canGoForward: false };
+  emitBridgeEvent({ level: 'info', message: `Painel retomado: ${pane.label || id}` });
   return view;
 }
 
@@ -2025,6 +2054,15 @@ function createViews() {
     label: 'Gemini · workspace', url: workspaceUrl, legacyId: 'workspace',
   });
 
+  // Boot leve (#603): only core + pinned + visible stage panes restore
+  // live; the rest restore suspended and recreate on focus.
+  const bootPlan = planBootPanes({
+    savedPanes,
+    pinnedPaneId,
+    stagePaneOrder,
+    stageMode,
+    lazyRestore: controlSettings.lazyRestorePanes !== false,
+  });
   for (const savedPane of savedPanes) {
     if (!savedPane || ['chat', 'workspace'].includes(savedPane.id)) continue;
     if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(String(savedPane.id || ''))) continue;
@@ -2037,6 +2075,7 @@ function createViews() {
         profileId: savedPane.profileId,
         label: String(savedPane.label || '').slice(0, 80),
         url: savedPane.url,
+        suspended: bootPlan.get(savedPane.id) === 'suspended',
       });
     } catch (error) {
       emitBridgeEvent({ level: 'error', message: `Painel restaurado ${savedPane.id}: ${error.message}` });
@@ -2275,9 +2314,11 @@ function listPaneStates() {
       provider: pane.provider,
       profileId: pane.profileId,
       label: pane.label,
+      suspended: pane.suspended === true,
       available: Boolean(wc && !wc.isDestroyed?.()),
       ...(wc && !wc.isDestroyed?.() ? safeState(pane.id, wc) : {
-        url: null, title: null, loading: false, canGoBack: false, canGoForward: false,
+        url: pane.initialUrl || null, title: pane.label || null,
+        loading: false, canGoBack: false, canGoForward: false,
       }),
     };
   });
@@ -2351,6 +2392,7 @@ function focusStagePane(input = {}) {
   if (input?.fromAgent) {
     agentActivePaneId = id;
   }
+  if (paneRegistry.isSuspended(id)) resumePaneView(id);
   updateViewBounds();
   scheduleRuntimeStatePersist();
   return { ok: true, paneId: id, stage: getStageState(), states: listPaneStates() };
@@ -2365,6 +2407,7 @@ function pinStagePane(paneId) {
     ...(previousPinned && previousPinned !== id ? [previousPinned] : []),
     ...stagePaneOrder.filter(item => item !== id && item !== previousPinned),
   ];
+  if (paneRegistry.isSuspended(id)) resumePaneView(id);
   updateViewBounds();
   scheduleRuntimeStatePersist();
   return { ok: true, pinnedPaneId, stage: getStageState(), states: listPaneStates() };
@@ -2383,6 +2426,7 @@ function toggleMaximizePane(paneId) {
   const id = paneRegistry.resolveId(paneId);
   if (!id) return { ok: false, error: 'pane_not_found' };
   maximizedPaneId = maximizedPaneId === id ? null : id;
+  if (maximizedPaneId === id && paneRegistry.isSuspended(id)) resumePaneView(id);
   updateViewBounds();
   scheduleRuntimeStatePersist();
   return { ok: true, maximizedPaneId, stage: getStageState(), states: listPaneStates() };
@@ -2399,6 +2443,93 @@ function notifyAgentPaneActivity(paneId) {
     }
   }
   updateViewBounds();
+}
+
+async function probeGenerationActive(wc) {
+  try {
+    const probe = wc.executeJavaScript(`(() => {
+      const isStopControl = ${isGenerationStopControl.toString()};
+      const visible = (el) => {
+        const rect = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        return rect.width > 0 && rect.height > 0
+          && style.display !== 'none' && style.visibility !== 'hidden';
+      };
+      return [...document.querySelectorAll('button')].some(button =>
+        visible(button) && isStopControl({
+          ariaLabel: button.getAttribute('aria-label'),
+          testId: button.getAttribute('data-testid'),
+          title: button.title,
+          text: button.innerText,
+        }));
+    })()`);
+    return await Promise.race([
+      probe,
+      new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
+    ]);
+  } catch {
+    return null;
+  }
+}
+
+function paneReconciliationRequired(id) {
+  try {
+    const missions = paneAgentRuntime?.listMissions?.() ?? [];
+    return missions.some(mission => mission?.pane === id
+      && mission?.reconciliationRequired === true);
+  } catch {
+    return true;
+  }
+}
+
+// Manual suspension (#603): destroy the view, keep registry/profile/URL.
+// Guards refuse core panes, pending reconciliation/delivery, active
+// generation and open aux (OAuth) windows.
+async function suspendPane(paneId) {
+  const id = paneRegistry.resolveId(paneId);
+  if (!id) return { ok: false, error: 'pane_not_found' };
+  const wc = getPane(id);
+  const bridgeState = bridge?.getState?.() ?? {};
+  const generationActive = wc && !wc.isDestroyed()
+    ? await probeGenerationActive(wc)
+    : false;
+  const block = suspensionBlockReason({
+    paneId: id,
+    suspended: paneRegistry.isSuspended(id),
+    auxWindowOpen: [...(paneAuxWindows.get(id) ?? [])]
+      .some(win => win && !win.isDestroyed()),
+    bridgeBusy: Boolean(bridgeState.busy),
+    queueDepth: bridgeState.queueDepth ?? 0,
+    reconciliationRequired: paneReconciliationRequired(id),
+    generationActive,
+    loading: Boolean(wc && !wc.isDestroyed() && wc.isLoading()),
+  });
+  if (block) return { ok: false, error: block, paneId: id };
+  const lastUrl = wc && !wc.isDestroyed() ? wc.getURL() : '';
+  const view = paneViews.get(id);
+  try { if (view) mainWindow?.contentView?.removeChildView(view); } catch {}
+  try { if (view && !view.webContents.isDestroyed()) view.webContents.destroy(); } catch {}
+  paneViews.delete(id);
+  paneRegistry.suspend(id, normalizeRestoredUrl(lastUrl, paneRegistry.describe(id)?.initialUrl, paneRegistry.describe(id)?.provider));
+  const authTimer = paneAuthTimers.get(id);
+  if (authTimer) clearTimeout(authTimer);
+  paneAuthTimers.delete(id);
+  paneAuthStates.delete(id);
+  if (maximizedPaneId === id) maximizedPaneId = null;
+  if (agentActivePaneId === id) agentActivePaneId = null;
+  updateViewBounds();
+  scheduleRuntimeStatePersist();
+  emitBridgeEvent({ level: 'info', message: `Painel suspenso: ${id}` });
+  return { ok: true, paneId: id, suspended: true, stage: getStageState(), states: listPaneStates() };
+}
+
+function resumePane(paneId) {
+  const id = paneRegistry.resolveId(paneId);
+  if (!id) return { ok: false, error: 'pane_not_found' };
+  if (paneRegistry.isSuspended(id)) resumePaneView(id);
+  updateViewBounds();
+  scheduleRuntimeStatePersist();
+  return { ok: true, paneId: id, suspended: false, stage: getStageState(), states: listPaneStates() };
 }
 
 function closeAdditionalPane(paneId) {
@@ -2602,6 +2733,8 @@ handleTrusted('browser:get-states', () => ({
 
 handleTrusted('pane:create', (_event, input) => createAdditionalPane(input ?? {}));
 handleTrusted('pane:close', (_event, paneId) => closeAdditionalPane(paneId));
+handleTrusted('pane:suspend', (_event, paneId) => suspendPane(paneId));
+handleTrusted('pane:resume', (_event, paneId) => resumePane(paneId));
 handleTrusted('pane:focus', (_event, paneId) => focusStagePane(paneId));
 handleTrusted('pane:pin', (_event, paneId) => pinStagePane(paneId));
 handleTrusted('pane:maximize', (_event, paneId) => toggleMaximizePane(paneId));

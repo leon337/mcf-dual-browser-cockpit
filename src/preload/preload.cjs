@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld('cockpit', {
     getStates: () => ipcRenderer.invoke('browser:get-states'),
     createPane: (input) => ipcRenderer.invoke('pane:create', input),
     closePane: (paneId) => ipcRenderer.invoke('pane:close', paneId),
+    suspendPane: (paneId) => ipcRenderer.invoke('pane:suspend', paneId),
+    resumePane: (paneId) => ipcRenderer.invoke('pane:resume', paneId),
     focusPane: (paneId) => ipcRenderer.invoke('pane:focus', paneId),
     pinPane: (paneId) => ipcRenderer.invoke('pane:pin', paneId),
     maximizePane: (paneId) => ipcRenderer.invoke('pane:maximize', paneId),

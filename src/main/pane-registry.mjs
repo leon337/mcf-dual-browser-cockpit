@@ -27,7 +27,7 @@ export class PaneRegistry {
     this.#maxPanes = maxPanes;
   }
 
-  register({ id, provider, profileId, partition, label = '', initialUrl = '', view = null } = {}) {
+  register({ id, provider, profileId, partition, label = '', initialUrl = '', view = null, suspended = false } = {}) {
     if (!PANE_ID.test(String(id ?? ''))) throw new TypeError('invalid_pane_id');
     if (!SUPPORTED_PROVIDERS.includes(provider)) throw new TypeError('unsupported_provider');
     if (!PANE_ID.test(String(profileId ?? ''))) throw new TypeError('invalid_profile_id');
@@ -51,7 +51,7 @@ export class PaneRegistry {
         throw new Error('partition_profile_mismatch');
       }
     }
-    const entry = { id, provider, profileId, partition, label, initialUrl, view };
+    const entry = { id, provider, profileId, partition, label, initialUrl, view, suspended: suspended === true };
     this.#panes.set(id, entry);
     return this.describe(id);
   }
@@ -74,7 +74,7 @@ export class PaneRegistry {
   describe(requested) {
     const id = this.resolveId(requested);
     if (!id) return null;
-    const { provider, profileId, label, initialUrl, view } = this.#panes.get(id);
+    const { provider, profileId, label, initialUrl, view, suspended } = this.#panes.get(id);
     const wc = view?.webContents ?? view;
     return Object.freeze({
       instanceId: this.#instanceId,
@@ -83,12 +83,41 @@ export class PaneRegistry {
       profileId,
       label,
       initialUrl,
+      suspended: suspended === true,
       available: Boolean(wc && !wc.isDestroyed?.()),
     });
   }
 
   list() {
     return [...this.#panes.keys()].map(id => this.describe(id));
+  }
+
+  isSuspended(requested) {
+    const id = this.resolveId(requested);
+    return id ? this.#panes.get(id).suspended === true : false;
+  }
+
+  // Suspension destroys the view (done by caller) but keeps identity,
+  // profile and the last URL so focus can recreate it with login intact.
+  suspend(requested, lastUrl = '') {
+    const id = this.resolveId(requested);
+    if (!id) return false;
+    const entry = this.#panes.get(id);
+    entry.view = null;
+    entry.suspended = true;
+    if (typeof lastUrl === 'string' && lastUrl && lastUrl.length <= 1000) {
+      entry.initialUrl = lastUrl;
+    }
+    return true;
+  }
+
+  attachView(requested, view) {
+    const id = this.resolveId(requested);
+    if (!id || !view) return false;
+    const entry = this.#panes.get(id);
+    entry.view = view;
+    entry.suspended = false;
+    return true;
   }
 
   unregister(requested) {
