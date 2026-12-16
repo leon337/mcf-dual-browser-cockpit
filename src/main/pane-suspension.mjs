@@ -6,7 +6,7 @@
  */
 export const CORE_PANE_IDS = Object.freeze(['chat', 'workspace']);
 
-const STAGE_CAPACITY = Object.freeze({ '1x': 1, '2x': 2, '2x2': 4 });
+const STAGE_CAPACITY = Object.freeze({ '1x': 1, '2x': 2, '2x2': 4, '3x2': 6, '3x3': 9 });
 
 export function stageCapacity(stageMode) {
   return STAGE_CAPACITY[stageMode] ?? 1;

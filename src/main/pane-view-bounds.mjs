@@ -42,6 +42,7 @@ export function applyPaneViewBounds({
   maximizedPaneId = null,
   stagePaneIds = null,
   splitRatio = 0.5,
+  gridProportions = null,
   appBarHeight = 48,
   stageStripHeight = 36,
   paneToolbarHeight = 64,
@@ -101,12 +102,16 @@ export function applyPaneViewBounds({
     const resolvedPinned = pinnedPaneId && paneIds.includes(pinnedPaneId)
       ? pinnedPaneId
       : (paneIds[0] ?? null);
-    const orderedStageIds = Array.isArray(stagePaneIds)
+    // Suspended panes occupy no grid cell (chip only); they have no live
+    // view, and the next live panes fill the grade slots instead.
+    const suspendedIds = new Set(panes.filter(p => p.suspended === true).map(p => p.id));
+    const orderedStageIds = (Array.isArray(stagePaneIds)
       ? [
         ...stagePaneIds.filter(id => id !== resolvedPinned && paneIds.includes(id)),
         ...paneIds.filter(id => id !== resolvedPinned && !stagePaneIds.includes(id)),
       ]
-      : paneIds.filter(id => id !== resolvedPinned);
+      : paneIds.filter(id => id !== resolvedPinned))
+      .filter(id => !suspendedIds.has(id));
 
     const layout = calculateStageViewLayout({
       width,
@@ -116,6 +121,7 @@ export function applyPaneViewBounds({
       stagePaneIds: orderedStageIds,
       stageMode: normalizeStageMode(stageMode),
       splitRatio: ratio,
+      gridProportions,
       appBarHeight,
       stageStripHeight,
       paneToolbarHeight,

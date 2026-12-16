@@ -23,6 +23,8 @@
       <button id="stageMode1x" class="stage-mode-btn active" type="button" data-stage-mode="1x" title="1 painel em foco">1×</button>
       <button id="stageMode2x" class="stage-mode-btn" type="button" data-stage-mode="2x" title="2 painéis lado a lado">2×</button>
       <button id="stageMode2x2" class="stage-mode-btn" type="button" data-stage-mode="2x2" title="Grade 2×2 (4 painéis)">2×2</button>
+      <button id="stageMode3x2" class="stage-mode-btn" type="button" data-stage-mode="3x2" title="Grade 3×2 (6 painéis)">3×2</button>
+      <button id="stageMode3x3" class="stage-mode-btn" type="button" data-stage-mode="3x3" title="Grade 3×3 (9 painéis)">3×3</button>
     </div>
 
     <button id="paletteButton" class="chip palette-button" type="button" title="Buscar agente ou comando (Ctrl+K)">⌕ <span>Ctrl+K</span></button>
@@ -54,6 +56,12 @@
       <button id="pauseBridgeButton" class="chip" title="Bloqueia novas ações; a ação em curso pode terminar">PAUSAR</button>
       <button id="copyTokenButton" class="icon-only hidden" title="Copiar token da bridge">⧉</button>
     </div>
+
+    <div class="window-controls" role="group" aria-label="Controles da janela">
+      <button id="windowMinimize" class="window-control" type="button" title="Minimizar janela" aria-label="Minimizar janela">−</button>
+      <button id="windowMaximize" class="window-control" type="button" title="Maximizar janela" aria-label="Maximizar janela">□</button>
+      <button id="windowClose" class="window-control window-close" type="button" title="Fechar janela (sessões e estado são salvos)" aria-label="Fechar janela">×</button>
+    </div>
   </header>
 
   <section id="cockpitWorkspace" class="cockpit-workspace" aria-label="Área de trabalho do cockpit">
@@ -63,7 +71,9 @@
         <div id="stageTabs" class="stage-tabs"></div>
       </div>
       <section id="paneGrid" class="pane-grid stage-grid" aria-label="Painéis ativos no palco"></section>
+      <div id="gridDividers" class="grid-dividers" aria-hidden="true"></div>
     </div>
+    <div id="pinnedDivider" class="pinned-divider hidden" title="Arraste para ajustar o painel fixo · duplo clique restaura" aria-hidden="true"></div>
   </section>
 
   <main id="controlCenter" class="control-center hidden" aria-label="Painel de configurações e observabilidade">
@@ -190,6 +200,7 @@
                 <select id="settingsLayout"><option value="balanced">Equilibrado · 50 / 50</option><option value="leandro">ChatGPT · 65 / 35</option><option value="mestre">Workspace · 65 / 35</option></select>
               </div>
               <label class="setting-toggle"><span><strong>Chrome compacto (redesign)</strong><small>Barra única ultrafina com agentes, sem barra de endereço por painel (fica no menu ⋯) e sem barra de status: ~64px em vez de ~176px. Desligar volta ao layout clássico ao salvar.</small></span><input id="settingsCompactChrome" type="checkbox" /></label>
+              <label class="setting-toggle"><span><strong>Janela sem barra de título do sistema (frameless)</strong><small>Botões minimizar/maximizar/fechar integrados na barra fina e arrasto pela barra. Alterar exige reiniciar o cockpit para valer; desligar volta à barra de título do sistema na próxima abertura.</small></span><input id="settingsFramelessWindow" type="checkbox" /></label>
               <div class="form-row">
                 <label for="settingsRefresh"><strong>Atualização de observabilidade</strong><small>Intervalo automático enquanto o painel estiver aberto.</small></label>
                 <select id="settingsRefresh"><option value="2000">2 segundos</option><option value="3000">3 segundos</option><option value="5000">5 segundos</option><option value="10000">10 segundos</option></select>
