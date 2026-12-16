@@ -33,6 +33,18 @@ let refreshQueued = false;
 let refreshing = false;
 let controlOpen = false;
 let compactChrome = true;
+let gridProportionsByMode = null;
+let framelessWindow = true;
+let windowMaximized = false;
+let dividerDrag = null;
+let gridSendQueued = false;
+const GRID_GAP = 8;
+const GRID_MIN_PROPORTION = 0.12;
+const STAGE_SHAPES = {
+  '1x': { columns: 1, rows: 1 }, '2x': { columns: 2, rows: 1 },
+  '2x2': { columns: 2, rows: 2 }, '3x2': { columns: 3, rows: 2 },
+  '3x3': { columns: 3, rows: 3 },
+};
 let paletteOpen = false;
 let paletteIndex = 0;
 let paletteItems = [];
@@ -105,23 +117,224 @@ function renderStatusRows(targetId, rows) {
   }));
 }
 
+function stageShapeFor(mode, visibleCount) {
+  const shape = STAGE_SHAPES[mode] || STAGE_SHAPES['1x'];
+  if (visibleCount <= 1) return { columns: 1, rows: 1 };
+  const columns = Math.min(shape.columns, visibleCount);
+  return { columns, rows: Math.min(shape.rows, Math.ceil(visibleCount / columns)) };
+}
+
+function normalizeProps(values, count) {
+  if (count <= 1) return [1];
+  const raw = Array.isArray(values) ? values : [];
+  const weights = Array.from({ length: count }, (_, index) => {
+    const value = Number(raw[index]);
+    return Number.isFinite(value) && value > 0 ? value : 1 / count;
+  });
+  const total = weights.reduce((sum, value) => sum + value, 0);
+  return weights.map(value => value / total);
+}
+
+// Full-shape proportions for the current grade (persisted by the main
+// process; equal shares until a divider is dragged).
+function currentGridProps() {
+  const shape = STAGE_SHAPES[stageMode] || STAGE_SHAPES['1x'];
+  const saved = gridProportionsByMode?.[stageMode] || {};
+  return {
+    columns: normalizeProps(saved.columns, shape.columns),
+    rows: normalizeProps(saved.rows, shape.rows),
+  };
+}
+
+function usedProps(axis, usedCount) {
+  const full = currentGridProps()[axis];
+  if (usedCount >= full.length) return full;
+  return normalizeProps(full.slice(0, usedCount), usedCount);
+}
+
+// Moves the boundary between tracks index/index+1, neighbours keep at
+// least GRID_MIN_PROPORTION (mirrors adjustGridProportions in main).
+function adjustPairProps(values, index, deltaFraction) {
+  const proportions = [...values];
+  const pair = proportions[index] + proportions[index + 1];
+  const min = Math.min(GRID_MIN_PROPORTION, pair / 2);
+  const next = Math.min(pair - min, Math.max(min, proportions[index] + deltaFraction));
+  proportions[index] = next;
+  proportions[index + 1] = pair - next;
+  return proportions;
+}
+
 function applyPaneGridLayout(visibleCount = visibleStageIds.length) {
   const hasPinned = Boolean(pinnedPaneId && paneList.some(p => p.id === pinnedPaneId));
   const hasStage = paneList.some(p => p.id !== pinnedPaneId);
-  if (hasPinned && hasStage) {
+  if (hasPinned && hasStage && !maximizedPaneId) {
     const first = Number(ratio.toFixed(4));
     const second = Number((1 - ratio).toFixed(4));
     cockpitWorkspace.style.gridTemplateColumns = `minmax(0, ${first}fr) minmax(0, ${second}fr)`;
   } else {
     cockpitWorkspace.style.gridTemplateColumns = 'minmax(0, 1fr)';
   }
-  const cols = visibleCount <= 1 ? 1 : 2;
-  const rows = visibleCount <= 2 ? 1 : 2;
-  paneGrid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
-  paneGrid.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+  const { columns: cols, rows } = stageShapeFor(stageMode, visibleCount);
+  const colProps = usedProps('columns', cols);
+  const rowProps = usedProps('rows', rows);
+  paneGrid.style.gridTemplateColumns = colProps.map(v => `minmax(0, ${v.toFixed(4)}fr)`).join(' ');
+  paneGrid.style.gridTemplateRows = rowProps.map(v => `minmax(0, ${v.toFixed(4)}fr)`).join(' ');
   document.querySelectorAll('[data-stage-mode]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.stageMode === stageMode);
   });
+  positionDividers(cols, rows, colProps, rowProps);
+}
+
+// Divider handles live in the 8px gaps between cells, the only renderer
+// area not covered by the native WebContentsViews.
+function buildDividers() {
+  const host = document.getElementById('gridDividers');
+  if (!host || dividerDrag) return;
+  const { columns: cols, rows } = stageShapeFor(stageMode, visibleStageIds.length);
+  const handles = [];
+  if (!maximizedPaneId) {
+    for (let index = 0; index < cols - 1; index += 1) {
+      handles.push(makeDividerHandle('columns', index));
+    }
+    for (let index = 0; index < rows - 1; index += 1) {
+      handles.push(makeDividerHandle('rows', index));
+    }
+  }
+  host.replaceChildren(...handles);
+  const pinned = document.getElementById('pinnedDivider');
+  const hasPinned = Boolean(pinnedPaneId && paneList.some(p => p.id === pinnedPaneId));
+  const hasStage = paneList.some(p => p.id !== pinnedPaneId);
+  pinned?.classList.toggle('hidden', !(hasPinned && hasStage && !maximizedPaneId));
+}
+
+function makeDividerHandle(axis, index) {
+  const handle = element('div', `grid-divider ${axis === 'columns' ? 'vertical' : 'horizontal'}`);
+  handle.dataset.dividerAxis = axis;
+  handle.dataset.dividerIndex = String(index);
+  handle.title = 'Arraste para ajustar a grade · duplo clique restaura esta grade';
+  handle.addEventListener('pointerdown', event => startDividerDrag(event, handle, axis, index));
+  handle.addEventListener('dblclick', event => { event.preventDefault(); resetCurrentGrade(); });
+  return handle;
+}
+
+function positionDividers(cols, rows, colProps, rowProps) {
+  const host = document.getElementById('gridDividers');
+  if (!host) return;
+  const expected = maximizedPaneId ? 0 : (cols - 1) + (rows - 1);
+  if (!dividerDrag && host.children.length !== expected) buildDividers();
+  const gridLeft = paneGrid.offsetLeft;
+  const gridTop = paneGrid.offsetTop;
+  const innerWidth = Math.max(1, paneGrid.clientWidth - GRID_GAP * (cols - 1));
+  const innerHeight = Math.max(1, paneGrid.clientHeight - GRID_GAP * (rows - 1));
+  for (const handle of host.children) {
+    const index = Number(handle.dataset.dividerIndex);
+    if (handle.dataset.dividerAxis === 'columns') {
+      const before = colProps.slice(0, index + 1).reduce((sum, v) => sum + v, 0);
+      handle.style.left = `${gridLeft + before * innerWidth + GRID_GAP * index}px`;
+      handle.style.top = `${gridTop}px`;
+      handle.style.width = `${GRID_GAP}px`;
+      handle.style.height = `${paneGrid.clientHeight}px`;
+    } else {
+      const before = rowProps.slice(0, index + 1).reduce((sum, v) => sum + v, 0);
+      handle.style.top = `${gridTop + before * innerHeight + GRID_GAP * index}px`;
+      handle.style.left = `${gridLeft}px`;
+      handle.style.height = `${GRID_GAP}px`;
+      handle.style.width = `${paneGrid.clientWidth}px`;
+    }
+  }
+  const pinned = document.getElementById('pinnedDivider');
+  if (pinned && !pinned.classList.contains('hidden')) {
+    pinned.style.left = `${sidePaneHost.clientWidth}px`;
+    pinned.style.width = `${GRID_GAP}px`;
+  }
+}
+
+async function sendGridProportions(final = false) {
+  const props = currentGridProps();
+  const result = await api.layout.setGridProportions({
+    mode: stageMode, columns: props.columns, rows: props.rows,
+  });
+  if (result?.ok && final && result.gridProportions) {
+    gridProportionsByMode = { ...(gridProportionsByMode || {}), [stageMode]: result.gridProportions };
+    applyPaneGridLayout();
+  }
+  return result;
+}
+
+function queueGridSend() {
+  if (gridSendQueued) return;
+  gridSendQueued = true;
+  requestAnimationFrame(() => {
+    gridSendQueued = false;
+    if (dividerDrag) sendGridProportions();
+  });
+}
+
+function startDividerDrag(event, handle, axis, index) {
+  event.preventDefault();
+  const { columns: cols, rows } = stageShapeFor(stageMode, visibleStageIds.length);
+  const inner = axis === 'columns'
+    ? Math.max(1, paneGrid.clientWidth - GRID_GAP * (cols - 1))
+    : Math.max(1, paneGrid.clientHeight - GRID_GAP * (rows - 1));
+  dividerDrag = {
+    axis, index, inner,
+    startPos: axis === 'columns' ? event.clientX : event.clientY,
+    startProps: currentGridProps()[axis],
+    mode: stageMode,
+  };
+  handle.setPointerCapture(event.pointerId);
+  handle.classList.add('dragging');
+  const move = moveEvent => {
+    if (!dividerDrag) return;
+    const pos = axis === 'columns' ? moveEvent.clientX : moveEvent.clientY;
+    const delta = (pos - dividerDrag.startPos) / dividerDrag.inner;
+    const next = adjustPairProps(dividerDrag.startProps, index, delta);
+    gridProportionsByMode = {
+      ...(gridProportionsByMode || {}),
+      [dividerDrag.mode]: { ...currentGridProps(), [axis]: next },
+    };
+    applyPaneGridLayout();
+    queueGridSend();
+  };
+  const up = () => {
+    handle.removeEventListener('pointermove', move);
+    handle.removeEventListener('pointerup', up);
+    handle.removeEventListener('pointercancel', up);
+    handle.classList.remove('dragging');
+    dividerDrag = null;
+    sendGridProportions(true);
+  };
+  handle.addEventListener('pointermove', move);
+  handle.addEventListener('pointerup', up);
+  handle.addEventListener('pointercancel', up);
+}
+
+async function resetCurrentGrade() {
+  const shape = STAGE_SHAPES[stageMode] || STAGE_SHAPES['1x'];
+  gridProportionsByMode = {
+    ...(gridProportionsByMode || {}),
+    [stageMode]: {
+      columns: normalizeProps(null, shape.columns),
+      rows: normalizeProps(null, shape.rows),
+    },
+  };
+  applyPaneGridLayout();
+  await sendGridProportions(true);
+  setToast(`Grade ${stageMode} restaurada para proporções iguais.`, 'ok');
+}
+
+function applyWindowState(state) {
+  if (!state) return;
+  if ('frameless' in state) framelessWindow = state.frameless !== false;
+  if ('maximized' in state) windowMaximized = state.maximized === true;
+  document.body.classList.toggle('frameless', framelessWindow);
+  document.body.classList.toggle('window-maximized', windowMaximized);
+  const button = document.getElementById('windowMaximize');
+  if (button) {
+    button.textContent = windowMaximized ? '❐' : '□';
+    button.title = windowMaximized ? 'Restaurar janela' : 'Maximizar janela';
+    button.setAttribute('aria-label', button.title);
+  }
 }
 
 function setRatio(next, notify = true) {
@@ -298,6 +511,15 @@ function buildPaneShell(pane, isPinned) {
   takeover.title = 'Assumir controle manual (pausa o agente) ou devolver ao agente';
   takeover.dataset.takeoverPane = pane.id;
   nav.append(takeover);
+  const addZoom = (action, text, title) => {
+    const button = element('button', 'nav pane-zoom', text);
+    button.type = 'button'; button.title = title;
+    button.dataset.zoomPane = pane.id; button.dataset.zoomAction = action;
+    nav.append(button);
+  };
+  addZoom('out', 'A−', 'Diminuir zoom do painel (Ctrl+−)');
+  addZoom('in', 'A+', 'Aumentar zoom do painel (Ctrl++)');
+  addZoom('reset', 'A⟲', 'Resetar zoom do painel (Ctrl+0)');
   const menuClose = element('button', 'nav pane-menu-close', '⋯');
   menuClose.type = 'button'; menuClose.title = 'Fechar menu do painel';
   menuClose.dataset.menuPane = pane.id;
@@ -328,6 +550,8 @@ function renderPaneGrid(panes, stageMeta = null) {
     if ('agentActivePaneId' in stageMeta) agentActivePaneId = stageMeta.agentActivePaneId;
     if (stageMeta.controlOwner) controlOwner = stageMeta.controlOwner;
     if ('compactChrome' in stageMeta) applyCompactChrome(stageMeta.compactChrome);
+    if (stageMeta.gridProportions) gridProportionsByMode = stageMeta.gridProportions;
+    if (stageMeta.window) applyWindowState(stageMeta.window);
   }
 
   const paneMap = new Map(paneList.map(p => [p.id, p]));
@@ -341,8 +565,12 @@ function renderPaneGrid(panes, stageMeta = null) {
     ...stagePaneOrder.filter(id => id !== pinnedPaneId && paneMap.has(id)),
     ...paneList.map(p => p.id).filter(id => id !== pinnedPaneId && !stagePaneOrder.includes(id)),
   ];
-  const slotLimit = stageMode === '2x2' ? 4 : stageMode === '2x' ? 2 : 1;
-  visibleStageIds = maximizedPaneId ? [maximizedPaneId] : orderedStage.slice(0, slotLimit);
+  const shape = STAGE_SHAPES[stageMode] || STAGE_SHAPES['1x'];
+  const slotLimit = shape.columns * shape.rows;
+  // Suspended panes occupy no grid cell (chip only).
+  visibleStageIds = maximizedPaneId
+    ? [maximizedPaneId]
+    : orderedStage.filter(id => paneMap.get(id)?.suspended !== true).slice(0, slotLimit);
 
   const count = paneList.length;
   paneCountLabel.textContent = `${count} / ${maxPanes} painéis`;
@@ -400,6 +628,7 @@ function renderPaneGrid(panes, stageMeta = null) {
 
   const stageShells = visibleStageIds.map(id => buildPaneShell(paneMap.get(id), false));
   paneGrid.replaceChildren(...stageShells);
+  buildDividers();
   applyPaneGridLayout(stageShells.length);
 
   workspaceStatus.textContent = `${count} painéis (${visibleStageIds.length} no palco · ${stageMode})`;
@@ -737,6 +966,7 @@ async function fillSettingsForm() {
   document.getElementById('settingsPort').value = String(settings.preferredBridgePort);
   document.getElementById('settingsLayout').value = settings.defaultLayout;
   document.getElementById('settingsCompactChrome').checked = settings.compactChrome !== false;
+  document.getElementById('settingsFramelessWindow').checked = settings.framelessWindow !== false;
   document.getElementById('settingsRefresh').value = String(settings.refreshIntervalMs);
   document.getElementById('settingsEventLimit').value = String(settings.eventLimit);
   document.getElementById('settingsInstance').textContent = metadata.instanceId || '—';
@@ -753,6 +983,8 @@ function readSettingsForm() {
     preferredBridgePort: Number(document.getElementById('settingsPort').value),
     defaultLayout: document.getElementById('settingsLayout').value,
     compactChrome: document.getElementById('settingsCompactChrome').checked,
+    framelessWindow: document.getElementById('settingsFramelessWindow').checked,
+    lazyRestorePanes: controlMetadata.settings?.lazyRestorePanes !== false,
     refreshIntervalMs: Number(document.getElementById('settingsRefresh').value),
     eventLimit: Number(document.getElementById('settingsEventLimit').value),
   };
@@ -777,7 +1009,10 @@ async function saveSettingsForm(event) {
   setRatio(layoutRatio, false);
   selectPresetForRatio(layoutRatio);
   status.className = 'ok';
-  status.textContent = 'Configurações salvas. Layout aplicado agora; inicialização e porta preferencial serão usadas na próxima abertura/ativação.';
+  status.textContent = 'Configurações salvas. Layout aplicado agora; inicialização e porta preferencial serão usadas na próxima abertura/ativação.'
+    + (result.framelessRestartRequired
+      ? ' A janela sem barra de título (frameless) só muda ao reiniciar o cockpit.'
+      : '');
   setToast('Configurações do cockpit salvas.', 'ok');
   await refreshControlSnapshot();
 }
@@ -826,6 +1061,11 @@ cockpitWorkspace.addEventListener('click', async event => {
       shell.classList.add('menu-open');
       shell.querySelector('[data-address-for]')?.select?.();
     }
+    return;
+  }
+  const zoomButton = event.target.closest('[data-zoom-pane]');
+  if (zoomButton) {
+    await api.browser.zoomPane(zoomButton.dataset.zoomPane, zoomButton.dataset.zoomAction);
     return;
   }
   const takeoverPaneButton = event.target.closest('[data-takeover-pane]');
@@ -916,6 +1156,11 @@ copyTokenButton.addEventListener('click', async () => {
 });
 
 api.browser.onState(payload => {
+  if (payload.pane === 'window') { applyWindowState(payload); return; }
+  if (payload.pane === 'zoom') {
+    setToast(`Zoom do painel: ${Math.round((payload.zoomFactor || 1) * 100)}%`, 'ok');
+    return;
+  }
   if (payload.pane === 'shortcut') {
     if (payload.shortcut === 'palette') {
       if (paletteOpen) closePalette(); else openPalette();
@@ -1043,6 +1288,8 @@ function paletteCandidates(query) {
     { label: 'Grade 1× (foco)', hint: 'palco', run: async () => { const r = await api.layout.setStageMode('1x'); if (r?.ok) renderPaneGrid(r.states || paneList, r.stage || null); } },
     { label: 'Grade 2×', hint: 'palco', run: async () => { const r = await api.layout.setStageMode('2x'); if (r?.ok) renderPaneGrid(r.states || paneList, r.stage || null); } },
     { label: 'Grade 2×2', hint: 'palco', run: async () => { const r = await api.layout.setStageMode('2x2'); if (r?.ok) renderPaneGrid(r.states || paneList, r.stage || null); } },
+    { label: 'Grade 3×2', hint: 'palco', run: async () => { const r = await api.layout.setStageMode('3x2'); if (r?.ok) renderPaneGrid(r.states || paneList, r.stage || null); } },
+    { label: 'Grade 3×3', hint: 'palco', run: async () => { const r = await api.layout.setStageMode('3x3'); if (r?.ok) renderPaneGrid(r.states || paneList, r.stage || null); } },
     { label: 'Assumir / devolver controle', hint: 'bridge', run: () => document.getElementById('takeoverButton').click() },
     { label: 'Pausar / retomar automação', hint: 'bridge', run: () => document.getElementById('pauseBridgeButton').click() },
     { label: 'Novo painel', hint: 'palco', run: () => addPaneFromToolbar() },
@@ -1090,7 +1337,58 @@ document.getElementById('commandPalette')?.addEventListener('click', event => {
   if (event.target.id === 'commandPalette') closePalette();
 });
 
+document.getElementById('windowMinimize')?.addEventListener('click', () => api.window.minimize());
+document.getElementById('windowMaximize')?.addEventListener('click', async () => {
+  applyWindowState(await api.window.maximizeToggle());
+});
+document.getElementById('windowClose')?.addEventListener('click', () => api.window.close());
+
+// Pinned/stage divider: same 8px gap, adjusts the split ratio.
+(() => {
+  const handle = document.getElementById('pinnedDivider');
+  if (!handle) return;
+  handle.addEventListener('dblclick', event => { event.preventDefault(); setRatio(0.36); });
+  handle.addEventListener('pointerdown', event => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startRatio = ratio;
+    const inner = Math.max(1, cockpitWorkspace.clientWidth - GRID_GAP);
+    handle.setPointerCapture(event.pointerId);
+    handle.classList.add('dragging');
+    let queued = false;
+    const move = moveEvent => {
+      setRatio(startRatio + (moveEvent.clientX - startX) / inner, false);
+      if (!queued) {
+        queued = true;
+        requestAnimationFrame(() => { queued = false; api.layout.setSplit(ratio); });
+      }
+    };
+    const up = () => {
+      api.layout.setSplit(ratio);
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      handle.removeEventListener('pointercancel', up);
+      handle.classList.remove('dragging');
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+    handle.addEventListener('pointercancel', up);
+  });
+})();
+
+window.addEventListener('resize', () => applyPaneGridLayout());
+
 window.addEventListener('keydown', async event => {
+  if ((event.ctrlKey || event.metaKey) && ['+', '=', '-', '_', '0'].includes(event.key)) {
+    const shell = document.activeElement?.closest?.('[data-pane-shell]');
+    const paneId = shell?.dataset?.paneShell || visibleStageIds[0] || pinnedPaneId;
+    if (paneId) {
+      event.preventDefault();
+      const action = event.key === '0' ? 'reset' : (event.key === '-' || event.key === '_') ? 'out' : 'in';
+      await api.browser.zoomPane(paneId, action);
+      return;
+    }
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault();
     if (paletteOpen) await closePalette(); else await openPalette();

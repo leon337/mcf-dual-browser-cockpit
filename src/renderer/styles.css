@@ -956,3 +956,55 @@ body.compact-chrome .pane-address { height: 23px; font-size: 10px; }
 }
 .palette-item.active, .palette-item:hover { background: #1d2f47; color: #ffffff; }
 .palette-item-hint { color: var(--muted); font-size: 11px; white-space: nowrap; }
+
+/* ===== Etapa 2: janela frameless + grades 3x2/3x3 + divisorias =====
+   Sem barra de titulo do sistema: a barra fina vira a area de arrasto e
+   carrega minimizar/maximizar/fechar sempre visiveis a direita. */
+.window-controls { display: none; }
+body.frameless .window-controls {
+  display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0;
+  margin-left: 4px;
+}
+.window-control {
+  width: 38px; height: 28px; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: #aebbd0; font-size: 14px; line-height: 1;
+  cursor: pointer;
+}
+body.compact-chrome .window-control { height: 26px; width: 34px; }
+.window-control:hover { background: #1e2b3e; color: #ffffff; }
+.window-control.window-close:hover { background: #c42b1c; color: #ffffff; }
+body.frameless .appbar { -webkit-app-region: drag; }
+body.frameless .appbar button,
+body.frameless .appbar input,
+body.frameless .appbar select,
+body.frameless .appbar a,
+body.frameless .agent-chip { -webkit-app-region: no-drag; }
+
+/* Divisorias arrastaveis nos gaps de 8px entre celulas da grade. */
+.stage-column { position: relative; }
+.cockpit-workspace { position: relative; }
+.grid-dividers { position: absolute; inset: 0; pointer-events: none; z-index: 40; }
+.grid-divider, .pinned-divider {
+  position: absolute; pointer-events: auto; background: transparent;
+  transition: background .12s ease;
+}
+.grid-divider.vertical, .pinned-divider { cursor: col-resize; top: 0; bottom: 0; }
+.grid-divider.horizontal { cursor: row-resize; }
+.grid-divider::after, .pinned-divider::after {
+  content: ''; position: absolute; background: #33465f; border-radius: 2px;
+  opacity: .55; transition: opacity .12s ease, background .12s ease;
+}
+.grid-divider.vertical::after, .pinned-divider::after {
+  left: 3px; top: 50%; width: 2px; height: 44px; transform: translateY(-50%);
+}
+.grid-divider.horizontal::after {
+  top: 3px; left: 50%; height: 2px; width: 44px; transform: translateX(-50%);
+}
+.grid-divider:hover, .grid-divider.dragging,
+.pinned-divider:hover, .pinned-divider.dragging { background: rgba(117,170,255,.14); }
+.grid-divider:hover::after, .grid-divider.dragging::after,
+.pinned-divider:hover::after, .pinned-divider.dragging::after {
+  background: var(--accent); opacity: 1;
+}
+.pinned-divider { z-index: 41; }
+body.control-mode .grid-dividers, body.control-mode .pinned-divider { display: none; }

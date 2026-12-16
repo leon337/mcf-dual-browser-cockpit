@@ -15,7 +15,13 @@ import { instanceConfig, atomicJson } from './instance.mjs';
 import { DEFAULT_CONTROL_SETTINGS, CONTROL_SETTINGS_SCHEMA, normalizeControlSettings, validateControlSettings } from './control-settings.mjs';
 import { randomUUID } from 'node:crypto';
 import { PaneRegistry, MAX_PANES_PER_INSTANCE, SUPPORTED_PROVIDERS, SHARED_WORKSPACE_PARTITION } from './pane-registry.mjs';
-import { normalizeStageMode, stageSlotCapacity, chromeLayoutFor } from './pane-layout.mjs';
+import {
+  normalizeStageMode, stageSlotCapacity, chromeLayoutFor,
+  STAGE_MODES, normalizeStageGridProportions, defaultStageGridProportions,
+} from './pane-layout.mjs';
+import {
+  clampZoomFactor, nextZoomFactor, zoomActionForKey, normalizePaneZoomByProfile,
+} from './pane-zoom.mjs';
 import { applyPaneViewBounds } from './pane-view-bounds.mjs';
 import { suspensionBlockReason, planBootPanes } from './pane-suspension.mjs';
 import { AUTH_PROBE_SCRIPT, classifyAuthSurface } from './auth-detector.mjs';
@@ -73,6 +79,13 @@ const agentSessionRuntime = new Map();
 const persistentBrowserSessions = new Map();
 let splitRatio = 0.36;
 let stageMode = '1x';
+// Divider proportions per grade (persisted in runtime-state) and zoom
+// factor per profileId (persisted likewise; 1 = default, not stored).
+let gridProportionsByMode = defaultStageGridProportions();
+let paneZoomByProfile = {};
+// Frame mode actually applied to the live window; changing the
+// framelessWindow setting only takes effect on the next launch.
+let appliedFramelessWindow = true;
 let pinnedPaneId = 'chat';
 let maximizedPaneId = null;
 let stagePaneOrder = [];
@@ -212,6 +225,8 @@ function snapshotRuntimeState() {
     panes,
     splitRatio,
     stageMode,
+    gridProportions: gridProportionsByMode,
+    paneZoomByProfile,
     pinnedPaneId,
     stagePaneOrder: [...stagePaneOrder],
     window: {
@@ -375,6 +390,14 @@ function secureWebContents(key, view, partition) {
   // Ctrl+1..9 switches agent. Plain digits stay with the page/composer.
   wc.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown' || !input.control || input.alt || input.meta) return;
+    // Ctrl+Plus / Ctrl+Minus / Ctrl+0: zoom of the focused pane, persisted
+    // per profile. Intercepted so the page never zooms on its own.
+    const zoomAction = zoomActionForKey(input.key);
+    if (zoomAction) {
+      event.preventDefault();
+      applyPaneZoom(key, zoomAction);
+      return;
+    }
     const keyName = String(input.key || '').toLowerCase();
     const shortcut = keyName === 'k'
       ? 'palette'
@@ -1921,11 +1944,56 @@ function syncStageOrder() {
   ];
 }
 
+function windowState() {
+  return {
+    frameless: appliedFramelessWindow,
+    maximized: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized()),
+    resizable: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isResizable()),
+  };
+}
+
+function pushWindowState() {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('browser:state', { pane: 'window', ...windowState() });
+  }
+}
+
+function zoomForProfile(profileId) {
+  return clampZoomFactor(paneZoomByProfile[profileId] ?? 1);
+}
+
+// Applies a zoom action to a pane, persists it per profile and mirrors it
+// to every live pane sharing that profile.
+function applyPaneZoom(paneId, action) {
+  const id = paneRegistry.resolveId(paneId);
+  if (!id) return { ok: false, error: 'pane_not_found' };
+  const pane = paneRegistry.describe(id);
+  const zoomFactor = nextZoomFactor(zoomForProfile(pane.profileId), action);
+  if (zoomFactor === 1) delete paneZoomByProfile[pane.profileId];
+  else paneZoomByProfile[pane.profileId] = zoomFactor;
+  for (const other of paneRegistry.list()) {
+    if (other.profileId !== pane.profileId) continue;
+    const wc = getPane(other.id);
+    if (wc && !wc.isDestroyed()) {
+      try { wc.setZoomFactor(zoomFactor); } catch {}
+    }
+  }
+  scheduleRuntimeStatePersist();
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('browser:state', {
+      pane: 'zoom', paneId: id, profileId: pane.profileId, zoomFactor,
+    });
+  }
+  return { ok: true, paneId: id, profileId: pane.profileId, zoomFactor };
+}
+
 function getStageState() {
   syncStageOrder();
   const capacity = stageSlotCapacity(stageMode);
-  const visibleStageIds = stagePaneOrder.slice(0, capacity);
-  const hiddenStageIds = stagePaneOrder.slice(capacity);
+  // Suspended panes occupy no grid cell (chip only).
+  const liveStageIds = stagePaneOrder.filter(id => !paneRegistry.isSuspended(id));
+  const visibleStageIds = liveStageIds.slice(0, capacity);
+  const hiddenStageIds = stagePaneOrder.filter(id => !visibleStageIds.includes(id));
   return {
     layoutMode: 'stage',
     stageMode,
@@ -1937,6 +2005,8 @@ function getStageState() {
     agentActivePaneId,
     controlOwner: bridge?.paused ? 'human' : controlOwner,
     compactChrome: controlSettings.compactChrome !== false,
+    gridProportions: gridProportionsByMode,
+    window: windowState(),
     maxPanes: MAX_PANES_PER_INSTANCE,
   };
 }
@@ -1961,6 +2031,11 @@ function instantiatePaneView({ id, provider, profileId, url, legacyId = null }) 
   });
   paneViews.set(id, view);
   paneRegistry.attachView(id, view);
+  const applyZoom = () => {
+    try { view.webContents.setZoomFactor(zoomForProfile(profileId)); } catch {}
+  };
+  applyZoom();
+  view.webContents.on('did-finish-load', applyZoom);
   secureWebContents(id, view, partition);
   mainWindow.contentView.addChildView(view);
   view.webContents.loadURL(url).catch((error) => {
@@ -2022,6 +2097,7 @@ function updateViewBounds() {
     maximizedPaneId,
     stagePaneIds: stagePaneOrder,
     splitRatio,
+    gridProportions: gridProportionsByMode[stageMode],
     ...chromeLayoutFor(controlSettings.compactChrome !== false),
     gap: VIEW_GAP,
   });
@@ -2097,10 +2173,15 @@ function createViews() {
 
 function createWindow() {
   const savedBounds = restoredWindowBounds();
+  appliedFramelessWindow = controlSettings.framelessWindow !== false;
   mainWindow = new BrowserWindow({
     ...(savedBounds ?? { width: 1500, height: 920 }),
     minWidth: 900,
     minHeight: 620,
+    // Frameless (etapa 2): no system title bar; the thin top bar carries
+    // drag region + minimize/maximize/close. Edge resize stays native.
+    frame: !appliedFramelessWindow,
+    resizable: true,
     title: `MCF Multi-Chat Cockpit · ${instance.id} · ${instance.agentProfile}`,
     backgroundColor: '#090d12',
     show: false,
@@ -2250,10 +2331,10 @@ function createWindow() {
 
   mainWindow.on('resize', () => { updateViewBounds(); scheduleRuntimeStatePersist(); });
   mainWindow.on('move', () => scheduleRuntimeStatePersist());
-  mainWindow.on('maximize', () => { updateViewBounds(); scheduleRuntimeStatePersist(); });
-  mainWindow.on('unmaximize', () => { updateViewBounds(); scheduleRuntimeStatePersist(); });
+  mainWindow.on('maximize', () => { updateViewBounds(); scheduleRuntimeStatePersist(); pushWindowState(); });
+  mainWindow.on('unmaximize', () => { updateViewBounds(); scheduleRuntimeStatePersist(); pushWindowState(); });
   // Retry a deferred layout after native visibility/state transitions.
-  mainWindow.on('restore', () => updateViewBounds());
+  mainWindow.on('restore', () => { updateViewBounds(); pushWindowState(); });
   mainWindow.on('show', () => updateViewBounds());
   mainWindow.on('close', () => {
     try { persistRuntimeState(); } catch (error) {
@@ -2326,6 +2407,7 @@ function listPaneStates() {
       profileId: pane.profileId,
       label: pane.label,
       suspended: pane.suspended === true,
+      zoomFactor: zoomForProfile(pane.profileId),
       available: Boolean(wc && !wc.isDestroyed?.()),
       ...(wc && !wc.isDestroyed?.() ? safeState(pane.id, wc) : {
         url: pane.initialUrl || null, title: pane.label || null,
@@ -2608,7 +2690,11 @@ function saveControlSettings(input) {
   const ratios = { balanced: 0.5, leandro: 0.65, mestre: 0.35 };
   splitRatio = ratios[controlSettings.defaultLayout] ?? splitRatio;
   updateViewBounds();
-  return { ok: true, settings: controlSettings };
+  return {
+    ok: true,
+    settings: controlSettings,
+    framelessRestartRequired: controlSettings.framelessWindow !== appliedFramelessWindow,
+  };
 }
 
 function handleTrusted(channel, handler) {
@@ -2750,6 +2836,44 @@ handleTrusted('pane:focus', (_event, paneId) => focusStagePane(paneId));
 handleTrusted('pane:pin', (_event, paneId) => pinStagePane(paneId));
 handleTrusted('pane:maximize', (_event, paneId) => toggleMaximizePane(paneId));
 handleTrusted('layout:set-stage-mode', (_event, mode) => setStageModeValue(mode));
+handleTrusted('layout:set-grid-proportions', (_event, input) => {
+  const mode = normalizeStageMode(input?.mode || stageMode);
+  if (!STAGE_MODES.includes(String(input?.mode || stageMode).trim().toLowerCase())) {
+    return { ok: false, error: 'invalid_stage_mode' };
+  }
+  const normalized = normalizeStageGridProportions({
+    ...gridProportionsByMode,
+    [mode]: { columns: input?.columns, rows: input?.rows },
+  });
+  gridProportionsByMode = normalized;
+  updateViewBounds();
+  scheduleRuntimeStatePersist();
+  return {
+    ok: true, stageMode: mode, gridProportions: gridProportionsByMode[mode],
+    stage: getStageState(), states: listPaneStates(),
+  };
+});
+handleTrusted('pane:zoom', (_event, paneId, action) => applyPaneZoom(paneId, action));
+// Window controls for the frameless top bar. Close goes through the exact
+// same path as the system close button (persist state, flush sessions).
+handleTrusted('window:minimize', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
+  mainWindow.minimize();
+  return { ok: true, ...windowState() };
+});
+handleTrusted('window:maximize-toggle', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
+  if (mainWindow.isMaximized()) mainWindow.unmaximize();
+  else mainWindow.maximize();
+  pushWindowState();
+  return { ok: true, ...windowState() };
+});
+handleTrusted('window:close', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
+  try { persistRuntimeState(); } catch {}
+  mainWindow.close();
+  return { ok: true };
+});
 handleTrusted('workspace:capture', async () => captureWorkspace());
 
 handleTrusted('bridge:toggle', async () => {
@@ -2766,7 +2890,7 @@ handleTrusted('bridge:copy-token', () => {
 });
 
 handleTrusted('settings:get', () => ({
-  ok: true, settings: controlSettings, instanceId: instance.id,
+  ok: true, settings: controlSettings, appliedFramelessWindow, instanceId: instance.id,
   agentProfile: instance.agentProfile, version: app.getVersion(),
 }));
 handleTrusted('settings:save', (_event, input) => saveControlSettings(input));
@@ -2795,6 +2919,8 @@ app.whenReady().then(() => {
   if (Array.isArray(restoredRuntimeState?.stagePaneOrder)) {
     stagePaneOrder = restoredRuntimeState.stagePaneOrder.filter(id => typeof id === 'string');
   }
+  gridProportionsByMode = normalizeStageGridProportions(restoredRuntimeState?.gridProportions);
+  paneZoomByProfile = normalizePaneZoomByProfile(restoredRuntimeState?.paneZoomByProfile);
   createWindow();
 });
 

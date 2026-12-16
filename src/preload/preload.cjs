@@ -10,6 +10,12 @@ contextBridge.exposeInMainWorld('cockpit', {
     preset: (preset) => ipcRenderer.invoke('layout:preset', preset),
     setMode: (mode) => ipcRenderer.invoke('layout:set-mode', mode),
     setStageMode: (mode) => ipcRenderer.invoke('layout:set-stage-mode', mode),
+    setGridProportions: (input) => ipcRenderer.invoke('layout:set-grid-proportions', input),
+  },
+  window: {
+    minimize: () => ipcRenderer.invoke('window:minimize'),
+    maximizeToggle: () => ipcRenderer.invoke('window:maximize-toggle'),
+    close: () => ipcRenderer.invoke('window:close'),
   },
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),
@@ -27,6 +33,7 @@ contextBridge.exposeInMainWorld('cockpit', {
     focusPane: (paneId) => ipcRenderer.invoke('pane:focus', paneId),
     pinPane: (paneId) => ipcRenderer.invoke('pane:pin', paneId),
     maximizePane: (paneId) => ipcRenderer.invoke('pane:maximize', paneId),
+    zoomPane: (paneId, action) => ipcRenderer.invoke('pane:zoom', paneId, action),
     onState: (listener) => {
       const wrapped = (_event, payload) => listener(payload);
       ipcRenderer.on('browser:state', wrapped);

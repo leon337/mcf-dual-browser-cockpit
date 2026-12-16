@@ -107,6 +107,32 @@
       "invocation": "UI only (trusted renderer); no generic HTTP executor"
     },
     {
+      "id": "stageMode3x2",
+      "selector": "#stageMode3x2",
+      "tag": "button",
+      "label": "Mostrar grade 3x2 no palco",
+      "native": true,
+      "visibleConditional": false,
+      "action": "layout.setStageMode",
+      "channel": "layout:set-stage-mode",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "stageMode3x3",
+      "selector": "#stageMode3x3",
+      "tag": "button",
+      "label": "Mostrar grade 3x3 no palco",
+      "native": true,
+      "visibleConditional": false,
+      "action": "layout.setStageMode",
+      "channel": "layout:set-stage-mode",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
       "id": "controlCenterButton",
       "selector": "#controlCenterButton",
       "tag": "button",
@@ -508,6 +534,71 @@
       "authority": "trusted-renderer",
       "risk": "writes-settings",
       "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "settingsFramelessWindow",
+      "selector": "#settingsFramelessWindow",
+      "tag": "input",
+      "label": "Janela sem barra de titulo do sistema (frameless; exige reiniciar)",
+      "native": true,
+      "visibleConditional": false,
+      "action": "settings.save via form",
+      "channel": "settings:save",
+      "authority": "trusted-renderer",
+      "risk": "writes-settings",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "windowMinimize",
+      "selector": "#windowMinimize",
+      "tag": "button",
+      "label": "Minimizar janela (frameless)",
+      "native": true,
+      "visibleConditional": true,
+      "action": "window.minimize",
+      "channel": "window:minimize",
+      "authority": "trusted-renderer",
+      "risk": "changes-window-state",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "windowMaximize",
+      "selector": "#windowMaximize",
+      "tag": "button",
+      "label": "Maximizar/restaurar janela (frameless)",
+      "native": true,
+      "visibleConditional": true,
+      "action": "window.maximizeToggle",
+      "channel": "window:maximize-toggle",
+      "authority": "trusted-renderer",
+      "risk": "changes-window-state",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "windowClose",
+      "selector": "#windowClose",
+      "tag": "button",
+      "label": "Fechar janela (frameless; estado e sessoes salvos)",
+      "native": true,
+      "visibleConditional": true,
+      "action": "window.close",
+      "channel": "window:close",
+      "authority": "trusted-renderer",
+      "risk": "closes-window",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "[data-zoom-pane]",
+      "selector": "[data-zoom-pane]",
+      "tag": "button",
+      "label": "Aumentar/diminuir/resetar zoom do painel (persistido por perfil)",
+      "native": true,
+      "visibleConditional": true,
+      "action": "pane.zoom",
+      "channel": "pane:zoom",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
     }
   ],
   "ipcChannels": [
@@ -640,6 +731,14 @@
       "risk": "side-effect"
     },
     {
+      "channel": "layout:set-grid-proportions",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
       "channel": "pane:close",
       "exposedTo": "trusted local renderer via window.cockpit.browser",
       "method": "ipcRenderer.invoke",
@@ -714,6 +813,38 @@
     {
       "channel": "pane:resume",
       "exposedTo": "trusted local renderer via window.cockpit.browser",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "pane:zoom",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "window:minimize",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "window:maximize-toggle",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "window:close",
+      "exposedTo": "trusted local renderer via window.cockpit",
       "method": "ipcRenderer.invoke",
       "authorization": "senderFrame+mainWindow.webContents",
       "httpCallable": false,

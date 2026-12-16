@@ -6,7 +6,16 @@ const finiteNumber = (value, name, { min = 0 } = {}) => {
   return number;
 };
 
-export const STAGE_MODES = Object.freeze(['1x', '2x', '2x2']);
+export const STAGE_MODES = Object.freeze(['1x', '2x', '2x2', '3x2', '3x3']);
+
+// Grade shapes (columns x rows) per stage mode. '3x2' = 3 columns, 2 rows.
+export const STAGE_GRID_SHAPES = Object.freeze({
+  '1x': Object.freeze({ columns: 1, rows: 1 }),
+  '2x': Object.freeze({ columns: 2, rows: 1 }),
+  '2x2': Object.freeze({ columns: 2, rows: 2 }),
+  '3x2': Object.freeze({ columns: 3, rows: 2 }),
+  '3x3': Object.freeze({ columns: 3, rows: 3 }),
+});
 
 /**
  * Chrome vertical budget per mode. Classic: appbar 48 + stage strip 36 +
@@ -39,10 +48,122 @@ export function normalizeStageMode(value = '1x') {
 }
 
 export function stageSlotCapacity(stageMode = '1x') {
-  const mode = normalizeStageMode(stageMode);
-  if (mode === '2x2') return 4;
-  if (mode === '2x') return 2;
-  return 1;
+  const shape = STAGE_GRID_SHAPES[normalizeStageMode(stageMode)];
+  return shape.columns * shape.rows;
+}
+
+/**
+ * Actual grid shape for a mode with `visibleCount` panes on stage: fewer
+ * panes than the grade capacity shrink the grid (e.g. 2 panes in 3x3 use
+ * 2 columns x 1 row) instead of leaving empty cells.
+ */
+export function stageGridShape(stageMode = '1x', visibleCount = 0) {
+  const shape = STAGE_GRID_SHAPES[normalizeStageMode(stageMode)];
+  const count = Number.isInteger(visibleCount) && visibleCount > 0 ? visibleCount : 0;
+  if (count <= 1) return { columns: 1, rows: 1 };
+  const columns = Math.min(shape.columns, count);
+  const rows = Math.min(shape.rows, Math.ceil(count / columns));
+  return { columns, rows };
+}
+
+// Smallest share a grid column/row may take while dragging a divider.
+export const GRID_MIN_PROPORTION = 0.12;
+
+/**
+ * Normalizes divider proportions for `count` tracks: positive finite
+ * weights, each at least GRID_MIN_PROPORTION, summing to 1. Invalid input
+ * falls back to equal shares.
+ */
+export function normalizeGridProportions(values, count) {
+  const tracks = Number.isInteger(count) && count > 0 ? count : 1;
+  if (tracks === 1) return [1];
+  const raw = Array.isArray(values) ? values : [];
+  const weights = Array.from({ length: tracks }, (_, index) => {
+    const value = Number(raw[index]);
+    return Number.isFinite(value) && value > 0 ? value : 1 / tracks;
+  });
+  const total = weights.reduce((sum, value) => sum + value, 0);
+  let proportions = weights.map(value => value / total);
+  // Water-filling: pin tracks below the minimum, redistribute the rest.
+  const min = Math.min(GRID_MIN_PROPORTION, 1 / tracks);
+  for (let pass = 0; pass < tracks; pass += 1) {
+    const below = proportions.map((value, index) => (value < min ? index : -1))
+      .filter(index => index >= 0);
+    if (!below.length) break;
+    const pinned = new Set(below);
+    const restTotal = proportions.reduce(
+      (sum, value, index) => (pinned.has(index) ? sum : sum + value), 0);
+    const restShare = 1 - min * below.length;
+    proportions = proportions.map((value, index) => (pinned.has(index)
+      ? min
+      : (restTotal > 0 ? (value / restTotal) * restShare : restShare / (tracks - below.length))));
+  }
+  const drift = 1 - proportions.reduce((sum, value) => sum + value, 0);
+  proportions[tracks - 1] += drift;
+  return proportions;
+}
+
+export function defaultStageGridProportions() {
+  const result = {};
+  for (const mode of STAGE_MODES) {
+    const shape = STAGE_GRID_SHAPES[mode];
+    result[mode] = {
+      columns: normalizeGridProportions(null, shape.columns),
+      rows: normalizeGridProportions(null, shape.rows),
+    };
+  }
+  return result;
+}
+
+/** Normalizes the persisted per-grade divider proportions object. */
+export function normalizeStageGridProportions(input) {
+  const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const result = {};
+  for (const mode of STAGE_MODES) {
+    const shape = STAGE_GRID_SHAPES[mode];
+    const entry = source[mode] && typeof source[mode] === 'object' ? source[mode] : {};
+    result[mode] = {
+      columns: normalizeGridProportions(entry.columns, shape.columns),
+      rows: normalizeGridProportions(entry.rows, shape.rows),
+    };
+  }
+  return result;
+}
+
+/**
+ * Moves the divider between track `index` and `index + 1` by
+ * `deltaFraction` of the whole grid, clamped so both neighbours keep at
+ * least GRID_MIN_PROPORTION. Returns a new proportions array.
+ */
+export function adjustGridProportions(values, index, deltaFraction) {
+  const proportions = normalizeGridProportions(values, Array.isArray(values) ? values.length : 0);
+  const at = Number(index);
+  const delta = Number(deltaFraction);
+  if (!Number.isInteger(at) || at < 0 || at >= proportions.length - 1
+      || !Number.isFinite(delta)) {
+    return proportions;
+  }
+  const pair = proportions[at] + proportions[at + 1];
+  const min = Math.min(GRID_MIN_PROPORTION, pair / 2);
+  const next = Math.min(pair - min, Math.max(min, proportions[at] + delta));
+  proportions[at] = next;
+  proportions[at + 1] = pair - next;
+  return proportions;
+}
+
+function usedProportions(values, shapeCount, usedCount) {
+  const full = normalizeGridProportions(values, shapeCount);
+  if (usedCount >= shapeCount) return full;
+  const sliced = full.slice(0, usedCount);
+  const total = sliced.reduce((sum, value) => sum + value, 0);
+  return total > 0 ? sliced.map(value => value / total) : sliced.map(() => 1 / usedCount);
+}
+
+function trackSizes(proportions, available) {
+  const sizes = proportions.map(value => Math.max(1, Math.floor(available * value)));
+  const rest = available - sizes.slice(0, -1).reduce((sum, value) => sum + value, 0);
+  sizes[sizes.length - 1] = Math.max(1, rest);
+  return sizes;
 }
 
 export function normalizePaneSplitRatio(value = 0.5) {
@@ -112,7 +233,7 @@ export function calculatePaneViewLayout({
 /**
  * Computes native WebContentsView bounds for the "Side Panel + Dynamic Stage"
  * architecture: one pinned chat pane on the left, and a dynamic stage on the
- * right with a tab strip + 1x / 2x / 2x2 visible slots. Off-stage panes receive
+ * right with a tab strip + 1x / 2x / 2x2 / 3x2 / 3x3 visible slots. Off-stage panes receive
  * zero bounds so their WebContents stay alive without overlapping visible panes.
  */
 export function calculateStageViewLayout({
@@ -123,6 +244,7 @@ export function calculateStageViewLayout({
   stageMode = '1x',
   maximizedPaneId = null,
   splitRatio = 0.36,
+  gridProportions = null,
   appBarHeight = 48,
   stageStripHeight = 36,
   paneToolbarHeight = 64,
@@ -226,26 +348,32 @@ export function calculateStageViewLayout({
   const hiddenStageIds = stageIds.slice(slotCapacity);
 
   const visibleCount = visibleStageIds.length;
-  const stageColumns = visibleCount <= 1 ? 1 : 2;
-  const stageRows = visibleCount <= 2 ? 1 : 2;
+  const { columns: stageColumns, rows: stageRows } = stageGridShape(mode, visibleCount);
   const stageTop = appBar + strip;
   const stageContentHeight = Math.max(120, totalHeight - strip);
+  const shape = STAGE_GRID_SHAPES[mode];
+  const columnProportions = usedProportions(
+    gridProportions?.columns, shape.columns, stageColumns);
+  const rowProportions = usedProportions(
+    gridProportions?.rows, shape.rows, stageRows);
   const innerWidth = Math.max(stageColumns, Math.floor(stageWidth - gutter * (stageColumns - 1)));
-  const colWidth = Math.max(1, Math.floor(innerWidth / stageColumns));
-  const lastColWidth = Math.max(1, innerWidth - colWidth * (stageColumns - 1));
-  const rowHeight = Math.max(1, (stageContentHeight - gutter * (stageRows - 1)) / stageRows);
+  const columnWidths = trackSizes(columnProportions, innerWidth);
+  const innerHeight = Math.max(stageRows,
+    Math.floor(stageContentHeight - gutter * (stageRows - 1)));
+  const rowHeights = trackSizes(rowProportions, innerHeight);
+  const columnOffsets = columnWidths.map((_, col) => stageX
+    + columnWidths.slice(0, col).reduce((sum, value) => sum + value, 0) + gutter * col);
+  const rowOffsets = rowHeights.map((_, row) => stageTop
+    + rowHeights.slice(0, row).reduce((sum, value) => sum + value, 0) + gutter * row);
 
   visibleStageIds.forEach((paneId, index) => {
     const col = index % stageColumns;
     const row = Math.floor(index / stageColumns);
-    const x = Math.round(stageX + col * (colWidth + gutter));
-    const y = Math.round(stageTop + row * (rowHeight + gutter) + toolbar);
-    const cellW = col === stageColumns - 1 ? lastColWidth : colWidth;
     boundsById[paneId] = {
-      x,
-      y,
-      width: Math.max(1, cellW),
-      height: Math.max(80, Math.floor(rowHeight - toolbar)),
+      x: Math.round(columnOffsets[col]),
+      y: Math.round(rowOffsets[row] + toolbar),
+      width: Math.max(1, columnWidths[col]),
+      height: Math.max(80, Math.floor(rowHeights[row] - toolbar)),
     };
   });
 
@@ -265,6 +393,10 @@ export function calculateStageViewLayout({
     stageWidth,
     stageColumns,
     stageRows,
+    columnProportions,
+    rowProportions,
+    columnWidths,
+    rowHeights,
     boundsById,
   };
 }

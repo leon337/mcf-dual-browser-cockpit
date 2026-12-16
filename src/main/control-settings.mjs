@@ -12,6 +12,10 @@ export const DEFAULT_CONTROL_SETTINGS = Object.freeze({
   // Redesign compacto aprovado: barra unica ultrafina + faixa de titulo
   // fina por painel (chrome ~176px -> ~64px). Desligar volta ao classico.
   compactChrome: true,
+  // Janela frameless (etapa 2): sem barra de titulo do sistema; botoes
+  // minimizar/maximizar/fechar integrados na barra fina. Mudar exige
+  // reiniciar o cockpit (frame e definido na criacao da janela).
+  framelessWindow: true,
 });
 
 const LAYOUTS = new Set(['balanced', 'leandro', 'mestre']);
@@ -44,6 +48,9 @@ export function normalizeControlSettings(input = {}) {
     compactChrome: typeof value.compactChrome === 'boolean'
       ? value.compactChrome
       : DEFAULT_CONTROL_SETTINGS.compactChrome,
+    framelessWindow: typeof value.framelessWindow === 'boolean'
+      ? value.framelessWindow
+      : DEFAULT_CONTROL_SETTINGS.framelessWindow,
   };
 }
 
@@ -73,6 +80,9 @@ export function validateControlSettings(input) {
   }
   if (input.compactChrome !== undefined && typeof input.compactChrome !== 'boolean') {
     return { ok: false, error: 'compactChrome_must_be_boolean' };
+  }
+  if (input.framelessWindow !== undefined && typeof input.framelessWindow !== 'boolean') {
+    return { ok: false, error: 'framelessWindow_must_be_boolean' };
   }
   return { ok: true, settings: normalizeControlSettings(input) };
 }
