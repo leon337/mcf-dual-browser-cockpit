@@ -17,6 +17,16 @@
       </div>
     </div>
 
+    <nav id="agentChips" class="agent-chips" aria-label="Agentes (teclas 1 a 9)"></nav>
+
+    <div class="stage-mode-group" role="group" aria-label="Modo de exibição do palco">
+      <button id="stageMode1x" class="stage-mode-btn active" type="button" data-stage-mode="1x" title="1 painel em foco">1×</button>
+      <button id="stageMode2x" class="stage-mode-btn" type="button" data-stage-mode="2x" title="2 painéis lado a lado">2×</button>
+      <button id="stageMode2x2" class="stage-mode-btn" type="button" data-stage-mode="2x2" title="Grade 2×2 (4 painéis)">2×2</button>
+    </div>
+
+    <button id="paletteButton" class="chip palette-button" type="button" title="Buscar agente ou comando (Ctrl+K)">⌕ <span>Ctrl+K</span></button>
+
     <div class="chat-actions">
       <span id="paneCountLabel" class="pane-count">2 / 16 painéis</span>
       <select id="addChatProvider" class="provider-select" aria-label="Tipo do novo painel">
@@ -51,11 +61,6 @@
     <div id="stageColumn" class="stage-column">
       <div id="stageStrip" class="stage-strip" aria-label="Painéis do palco dinâmico">
         <div id="stageTabs" class="stage-tabs"></div>
-        <div class="stage-mode-group" role="group" aria-label="Modo de exibição do palco">
-          <button id="stageMode1x" class="stage-mode-btn active" type="button" data-stage-mode="1x" title="1 painel em foco">1×</button>
-          <button id="stageMode2x" class="stage-mode-btn" type="button" data-stage-mode="2x" title="2 painéis lado a lado">2×</button>
-          <button id="stageMode2x2" class="stage-mode-btn" type="button" data-stage-mode="2x2" title="Grade 2×2 (4 painéis)">2×2</button>
-        </div>
       </div>
       <section id="paneGrid" class="pane-grid stage-grid" aria-label="Painéis ativos no palco"></section>
     </div>
@@ -184,6 +189,7 @@
                 <label for="settingsLayout"><strong>Layout padrão</strong><small>Aplicado ao iniciar e ao salvar as preferências.</small></label>
                 <select id="settingsLayout"><option value="balanced">Equilibrado · 50 / 50</option><option value="leandro">ChatGPT · 65 / 35</option><option value="mestre">Workspace · 65 / 35</option></select>
               </div>
+              <label class="setting-toggle"><span><strong>Chrome compacto (redesign)</strong><small>Barra única ultrafina com agentes, sem barra de endereço por painel (fica no menu ⋯) e sem barra de status: ~64px em vez de ~176px. Desligar volta ao layout clássico ao salvar.</small></span><input id="settingsCompactChrome" type="checkbox" /></label>
               <div class="form-row">
                 <label for="settingsRefresh"><strong>Atualização de observabilidade</strong><small>Intervalo automático enquanto o painel estiver aberto.</small></label>
                 <select id="settingsRefresh"><option value="2000">2 segundos</option><option value="3000">3 segundos</option><option value="5000">5 segundos</option><option value="10000">10 segundos</option></select>
@@ -211,6 +217,14 @@
     <div id="activity" class="activity">MCF Multi-Chat · Bridge local autenticada</div>
     <div class="status-side right"><span id="workspaceStatus">2 painéis ativos</span><span class="dot ok"></span></div>
   </footer>
+
+  <div id="commandPalette" class="command-palette hidden" role="dialog" aria-label="Buscar agente ou comando">
+    <div class="palette-box">
+      <input id="paletteInput" class="palette-input" type="text" autocomplete="off" spellcheck="false"
+        placeholder="Buscar agente ou comando…  (1–9 troca de agente · Esc fecha)" aria-label="Buscar agente ou comando" />
+      <div id="paletteList" class="palette-list" role="listbox"></div>
+    </div>
+  </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="./renderer.js"></script>

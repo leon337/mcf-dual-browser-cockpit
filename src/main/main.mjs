@@ -15,7 +15,7 @@ import { instanceConfig, atomicJson } from './instance.mjs';
 import { DEFAULT_CONTROL_SETTINGS, CONTROL_SETTINGS_SCHEMA, normalizeControlSettings, validateControlSettings } from './control-settings.mjs';
 import { randomUUID } from 'node:crypto';
 import { PaneRegistry, MAX_PANES_PER_INSTANCE, SUPPORTED_PROVIDERS, SHARED_WORKSPACE_PARTITION } from './pane-registry.mjs';
-import { normalizeStageMode, stageSlotCapacity } from './pane-layout.mjs';
+import { normalizeStageMode, stageSlotCapacity, chromeLayoutFor } from './pane-layout.mjs';
 import { applyPaneViewBounds } from './pane-view-bounds.mjs';
 import { suspensionBlockReason, planBootPanes } from './pane-suspension.mjs';
 import { AUTH_PROBE_SCRIPT, classifyAuthSurface } from './auth-detector.mjs';
@@ -49,10 +49,8 @@ const PRELOAD = path.join(SRC_ROOT, 'preload', 'preload.cjs');
 const RENDERER = path.join(SRC_ROOT, 'renderer', 'index.html');
 const execFileAsync = promisify(execFile);
 
-const APPBAR_HEIGHT = 48;
-const STAGE_STRIP_HEIGHT = 36;
-const PANE_TOOLBAR_HEIGHT = 64;
-const STATUS_HEIGHT = 28;
+// Chrome heights come from chromeLayoutFor(controlSettings.compactChrome):
+// compact 36+0+28+0=64px, classic 48+36+64+28=176px.
 const VIEW_GAP = 8;
 const CHATGPT_URL = 'https://chatgpt.com/';
 const WORKSPACE_URL = 'https://gemini.google.com/app';
@@ -372,6 +370,21 @@ function applyWindowOpenPolicy(wc, partition, onChildWindow = null) {
 function secureWebContents(key, view, partition) {
   const wc = view.webContents;
   wc.setAudioMuted(false);
+
+  // Cockpit shortcuts from inside a pane: Ctrl+K opens the command palette,
+  // Ctrl+1..9 switches agent. Plain digits stay with the page/composer.
+  wc.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || !input.control || input.alt || input.meta) return;
+    const keyName = String(input.key || '').toLowerCase();
+    const shortcut = keyName === 'k'
+      ? 'palette'
+      : (/^[1-9]$/.test(keyName) ? `pane-${keyName}` : null);
+    if (!shortcut) return;
+    event.preventDefault();
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('browser:state', { pane: 'shortcut', shortcut });
+    }
+  });
 
   applyWindowOpenPolicy(wc, partition, (childWindow) => {
     let auxSet = paneAuxWindows.get(key);
@@ -1923,6 +1936,7 @@ function getStageState() {
     hiddenStageIds,
     agentActivePaneId,
     controlOwner: bridge?.paused ? 'human' : controlOwner,
+    compactChrome: controlSettings.compactChrome !== false,
     maxPanes: MAX_PANES_PER_INSTANCE,
   };
 }
@@ -2008,10 +2022,7 @@ function updateViewBounds() {
     maximizedPaneId,
     stagePaneIds: stagePaneOrder,
     splitRatio,
-    appBarHeight: APPBAR_HEIGHT,
-    stageStripHeight: STAGE_STRIP_HEIGHT,
-    paneToolbarHeight: PANE_TOOLBAR_HEIGHT,
-    statusHeight: STATUS_HEIGHT,
+    ...chromeLayoutFor(controlSettings.compactChrome !== false),
     gap: VIEW_GAP,
   });
 

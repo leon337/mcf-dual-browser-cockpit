@@ -32,6 +32,10 @@ let refreshTimer = null;
 let refreshQueued = false;
 let refreshing = false;
 let controlOpen = false;
+let compactChrome = true;
+let paletteOpen = false;
+let paletteIndex = 0;
+let paletteItems = [];
 let currentControlPage = 'overview';
 let controlMetadata = { settings: null, instanceId: null, agentProfile: null, version: '0.7.0' };
 let latestSnapshot = null;
@@ -142,9 +146,70 @@ function providerMeta(provider) {
   return { letter: 'C', engine: 'OpenAI ChatGPT', badgeClass: 'human', defaultUrl: 'https://chatgpt.com/' };
 }
 
+const CORE_PANE_IDS = ['chat', 'workspace'];
+
+function applyCompactChrome(value) {
+  compactChrome = value !== false;
+  document.body.classList.toggle('compact-chrome', compactChrome);
+}
+
+function shortPaneName(pane) {
+  const raw = String(pane?.label || pane?.id || '?');
+  return raw.replace(/^Muse\s*·\s*/i, '').replace(/\s+MCF$/i, '').replace(/\s*·.*$/, '').trim() || raw;
+}
+
+// Chips order: agents first (keys 1-7), core ChatGPT/Gemini last (recolhiveis
+// via foco num agente, que maximiza o palco e esconde o painel fixo).
+function chipOrder(orderedStage) {
+  const byId = new Map(paneList.map(p => [p.id, p]));
+  const agents = orderedStage.filter(id => !CORE_PANE_IDS.includes(id));
+  const core = paneList.map(p => p.id).filter(id => CORE_PANE_IDS.includes(id));
+  const rest = orderedStage.filter(id => CORE_PANE_IDS.includes(id) && !core.includes(id));
+  if (pinnedPaneId && byId.has(pinnedPaneId) && !agents.includes(pinnedPaneId) && !core.includes(pinnedPaneId)) {
+    agents.unshift(pinnedPaneId);
+  }
+  return [...agents, ...core, ...rest].filter(id => byId.has(id));
+}
+
+function renderAgentChips(orderedStage) {
+  const host = document.getElementById('agentChips');
+  if (!host) return;
+  const byId = new Map(paneList.map(p => [p.id, p]));
+  const nodes = chipOrder(orderedStage).map((id, index) => {
+    const pane = byId.get(id);
+    const isCore = CORE_PANE_IDS.includes(id);
+    const isVisible = id === pinnedPaneId || visibleStageIds.includes(id);
+    const isAgent = agentActivePaneId === id;
+    const isAuth = Boolean(pane.requiresAuth || states[id]?.requiresAuth);
+    const isSuspended = pane.suspended === true;
+    const chip = element('button',
+      `agent-chip ${isCore ? 'core' : ''} ${isVisible ? 'visible' : ''} ${isAgent ? 'agent-active' : ''} ${isAuth ? 'auth-required' : ''} ${isSuspended ? 'suspended' : ''}`);
+    chip.type = 'button';
+    chip.dataset.focusPane = id;
+    chip.title = `${pane.label || id} · perfil ${pane.profileId || '?'}`
+      + `${isSuspended ? ' · suspenso (clique para retomar)' : ''}`
+      + `${pane.url ? ' · ' + pane.url : ''} · tecla ${index + 1}`;
+    const avatar = element('span', `agent-avatar ${providerMeta(pane.provider).badgeClass}`,
+      shortPaneName(pane).slice(0, 1).toUpperCase());
+    const dot = element('span', `dot ${isAgent ? 'ok' : isAuth ? 'warn' : isVisible ? 'warn' : ''}`);
+    chip.append(avatar, element('span', 'agent-chip-name', shortPaneName(pane)), dot);
+    if (isAuth) chip.append(element('span', 'stage-tab-auth', 'LOGIN'));
+    if (isSuspended) chip.append(element('span', 'agent-chip-suspended', '⏸'));
+    return chip;
+  });
+  host.replaceChildren(...nodes);
+}
+
+async function focusPaneById(id) {
+  if (!id) return;
+  const result = await api.browser.focusPane(id);
+  if (result?.ok) renderPaneGrid(result.states || paneList, result.stage || null);
+}
+
 function buildPaneShell(pane, isPinned) {
   const info = providerMeta(pane.provider);
   const shell = element('article', 'pane-shell');
+  shell.title = `${pane.label || pane.id} · perfil ${pane.profileId || '?'}${pane.url ? ' · ' + pane.url : ''}`;
   shell.dataset.paneShell = pane.id;
   shell.dataset.provider = pane.provider;
   shell.dataset.profileId = pane.profileId;
@@ -182,7 +247,21 @@ function buildPaneShell(pane, isPinned) {
   maxBtn.dataset.maximizePane = pane.id;
   meta.append(maxBtn);
 
-  if (!['chat', 'workspace'].includes(pane.id)) {
+  if (!CORE_PANE_IDS.includes(pane.id) && pane.suspended !== true) {
+    const suspendBtn = element('button', 'pane-suspend', '⏸');
+    suspendBtn.type = 'button';
+    suspendBtn.title = 'Suspender painel (libera memória; login preservado, clique no agente retoma)';
+    suspendBtn.dataset.suspendPane = pane.id;
+    meta.append(suspendBtn);
+  }
+
+  const menuBtn = element('button', 'pane-menu-btn', '⋯');
+  menuBtn.type = 'button';
+  menuBtn.title = `Endereço e ações · ${pane.url || info.defaultUrl}`;
+  menuBtn.dataset.menuPane = pane.id;
+  meta.append(menuBtn);
+
+  if (!CORE_PANE_IDS.includes(pane.id)) {
     const close = element('button', 'pane-close', '×');
     close.type = 'button';
     close.title = 'Fechar este painel';
@@ -214,8 +293,25 @@ function buildPaneShell(pane, isPinned) {
   const external = element('button', 'nav', '↗');
   external.type = 'button'; external.title = 'Abrir no navegador padrão'; external.dataset.external = pane.id;
   nav.append(external);
+  const takeover = element('button', 'nav pane-takeover', '✋');
+  takeover.type = 'button';
+  takeover.title = 'Assumir controle manual (pausa o agente) ou devolver ao agente';
+  takeover.dataset.takeoverPane = pane.id;
+  nav.append(takeover);
+  const menuClose = element('button', 'nav pane-menu-close', '⋯');
+  menuClose.type = 'button'; menuClose.title = 'Fechar menu do painel';
+  menuClose.dataset.menuPane = pane.id;
+  nav.append(menuClose);
   toolbar.append(meta, nav);
-  const empty = element('div', 'pane-empty', pane.loading ? 'Carregando…' : 'Sessão persistente pronta');
+  const empty = element('div', 'pane-empty',
+    pane.suspended === true ? '' : pane.loading ? 'Carregando…' : 'Sessão persistente pronta');
+  if (pane.suspended === true) {
+    const resume = element('button', 'pane-resume', `⏸ ${shortPaneName(pane)} suspenso — clique para retomar`);
+    resume.type = 'button';
+    resume.title = 'Retomar painel (login preservado no perfil isolado)';
+    resume.dataset.focusPane = pane.id;
+    empty.append(resume);
+  }
   shell.append(toolbar, empty);
   return shell;
 }
@@ -231,6 +327,7 @@ function renderPaneGrid(panes, stageMeta = null) {
     if (Array.isArray(stageMeta.visibleStageIds)) visibleStageIds = stageMeta.visibleStageIds;
     if ('agentActivePaneId' in stageMeta) agentActivePaneId = stageMeta.agentActivePaneId;
     if (stageMeta.controlOwner) controlOwner = stageMeta.controlOwner;
+    if ('compactChrome' in stageMeta) applyCompactChrome(stageMeta.compactChrome);
   }
 
   const paneMap = new Map(paneList.map(p => [p.id, p]));
@@ -299,6 +396,7 @@ function renderPaneGrid(panes, stageMeta = null) {
     return tab;
   });
   stageTabs.replaceChildren(...tabNodes);
+  renderAgentChips(orderedStage);
 
   const stageShells = visibleStageIds.map(id => buildPaneShell(paneMap.get(id), false));
   paneGrid.replaceChildren(...stageShells);
@@ -354,12 +452,16 @@ async function refreshBridge() {
   if (takeoverButton) {
     const isHuman = state.paused;
     controlOwner = isHuman ? 'human' : 'agent';
-    takeoverButton.textContent = isHuman ? 'DEVOLVER AO AGENTE' : 'ASSUMIR CONTROLE';
+    takeoverButton.textContent = compactChrome
+      ? (isHuman ? 'DEVOLVER' : 'ASSUMIR')
+      : (isHuman ? 'DEVOLVER AO AGENTE' : 'ASSUMIR CONTROLE');
     takeoverButton.classList.toggle('human', isHuman);
     takeoverButton.setAttribute('aria-pressed', String(isHuman));
   }
   bridgeButton.classList.toggle('on', state.enabled);
-  bridgeButton.querySelector('span:last-child').textContent = state.enabled ? `AGENT BRIDGE · ${state.port}` : 'AGENT BRIDGE OFF';
+  bridgeButton.querySelector('span:last-child').textContent = state.enabled
+    ? (compactChrome ? `Bridge ${state.port}` : `AGENT BRIDGE · ${state.port}`)
+    : (compactChrome ? 'Bridge OFF' : 'AGENT BRIDGE OFF');
   copyTokenButton.classList.toggle('hidden', !state.enabled);
   if (state.enabled) activity.textContent = `Bridge local: 127.0.0.1:${state.port} · token efêmero`;
   else activity.textContent = 'Cockpit local · Bridge desligada';
@@ -634,6 +736,7 @@ async function fillSettingsForm() {
   document.getElementById('settingsStartBridge').checked = settings.startBridgeOnLaunch;
   document.getElementById('settingsPort').value = String(settings.preferredBridgePort);
   document.getElementById('settingsLayout').value = settings.defaultLayout;
+  document.getElementById('settingsCompactChrome').checked = settings.compactChrome !== false;
   document.getElementById('settingsRefresh').value = String(settings.refreshIntervalMs);
   document.getElementById('settingsEventLimit').value = String(settings.eventLimit);
   document.getElementById('settingsInstance').textContent = metadata.instanceId || '—';
@@ -649,6 +752,7 @@ function readSettingsForm() {
     startBridgeOnLaunch: document.getElementById('settingsStartBridge').checked,
     preferredBridgePort: Number(document.getElementById('settingsPort').value),
     defaultLayout: document.getElementById('settingsLayout').value,
+    compactChrome: document.getElementById('settingsCompactChrome').checked,
     refreshIntervalMs: Number(document.getElementById('settingsRefresh').value),
     eventLimit: Number(document.getElementById('settingsEventLimit').value),
   };
@@ -666,6 +770,8 @@ async function saveSettingsForm(event) {
     return;
   }
   controlMetadata.settings = result.settings;
+  applyCompactChrome(result.settings.compactChrome);
+  renderPaneGrid(paneList);
   configureAutoRefresh();
   const layoutRatio = { balanced: 0.5, leandro: 0.65, mestre: 0.35 }[result.settings.defaultLayout] ?? 0.5;
   setRatio(layoutRatio, false);
@@ -711,6 +817,26 @@ document.querySelectorAll('[data-stage-mode]').forEach(btn => {
 });
 
 cockpitWorkspace.addEventListener('click', async event => {
+  const menuButton = event.target.closest('[data-menu-pane]');
+  if (menuButton) {
+    const shell = menuButton.closest('[data-pane-shell]');
+    const opening = shell && !shell.classList.contains('menu-open');
+    cockpitWorkspace.querySelectorAll('.pane-shell.menu-open').forEach(item => item.classList.remove('menu-open'));
+    if (opening) {
+      shell.classList.add('menu-open');
+      shell.querySelector('[data-address-for]')?.select?.();
+    }
+    return;
+  }
+  const takeoverPaneButton = event.target.closest('[data-takeover-pane]');
+  if (takeoverPaneButton) {
+    try {
+      const state = await api.bridge.takeover();
+      await refreshBridge();
+      setToast(state.paused ? 'Controle assumido por você. O agente está pausado até você devolver.' : 'Controle devolvido ao agente.', 'ok');
+    } catch { setToast('Não foi possível alternar o controle.', 'error'); }
+    return;
+  }
   const suspendButton = event.target.closest('[data-suspend-pane]');
   if (suspendButton) {
     event.stopPropagation();
@@ -768,6 +894,11 @@ cockpitWorkspace.addEventListener('keydown', event => {
   if (address && event.key === 'Enter') navigatePane(address.dataset.addressFor);
 });
 
+document.getElementById('agentChips')?.addEventListener('click', event => {
+  const chip = event.target.closest('[data-focus-pane]');
+  if (chip) focusPaneById(chip.dataset.focusPane);
+});
+
 bridgeButton.addEventListener('click', async () => {
   try {
     const state = await api.bridge.toggle();
@@ -785,6 +916,16 @@ copyTokenButton.addEventListener('click', async () => {
 });
 
 api.browser.onState(payload => {
+  if (payload.pane === 'shortcut') {
+    if (payload.shortcut === 'palette') {
+      if (paletteOpen) closePalette(); else openPalette();
+    } else if (String(payload.shortcut || '').startsWith('pane-')) {
+      const ids = chipOrder(stagePaneOrder);
+      const id = ids[Number(String(payload.shortcut).slice(5)) - 1];
+      if (id) focusPaneById(id);
+    }
+    return;
+  }
   if (payload.pane === 'layout') {
     if (Number.isFinite(payload.splitRatio)) ratio = Math.min(0.72, Math.max(0.28, payload.splitRatio));
     if (Array.isArray(payload.panes)) {
@@ -885,8 +1026,100 @@ document.getElementById('pauseBridgeButton').addEventListener('click', async () 
   } catch { setToast('Não foi possível pausar a automação.', 'error'); }
 });
 
-window.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && controlOpen) closeControlCenter();
+// --- Command palette (Ctrl+K): native pane views cover renderer overlays,
+// so opening the palette hides them via layout mode and closing restores.
+function paletteCandidates(query) {
+  const q = String(query || '').trim().toLowerCase();
+  const byId = new Map(paneList.map(p => [p.id, p]));
+  const paneItems = chipOrder(stagePaneOrder).map((id, index) => {
+    const pane = byId.get(id);
+    return {
+      label: `${index + 1} · ${pane.label || id}${pane.suspended ? ' ⏸ suspenso' : ''}`,
+      hint: `perfil ${pane.profileId || '?'}`,
+      run: () => focusPaneById(id),
+    };
+  });
+  const actions = [
+    { label: 'Grade 1× (foco)', hint: 'palco', run: async () => { const r = await api.layout.setStageMode('1x'); if (r?.ok) renderPaneGrid(r.states || paneList, r.stage || null); } },
+    { label: 'Grade 2×', hint: 'palco', run: async () => { const r = await api.layout.setStageMode('2x'); if (r?.ok) renderPaneGrid(r.states || paneList, r.stage || null); } },
+    { label: 'Grade 2×2', hint: 'palco', run: async () => { const r = await api.layout.setStageMode('2x2'); if (r?.ok) renderPaneGrid(r.states || paneList, r.stage || null); } },
+    { label: 'Assumir / devolver controle', hint: 'bridge', run: () => document.getElementById('takeoverButton').click() },
+    { label: 'Pausar / retomar automação', hint: 'bridge', run: () => document.getElementById('pauseBridgeButton').click() },
+    { label: 'Novo painel', hint: 'palco', run: () => addPaneFromToolbar() },
+    { label: 'Controle e configurações', hint: 'cockpit', run: () => openControlCenter('overview') },
+  ];
+  return [...paneItems, ...actions].filter(item => !q || item.label.toLowerCase().includes(q));
+}
+
+function renderPalette() {
+  const input = document.getElementById('paletteInput');
+  paletteItems = paletteCandidates(input.value);
+  paletteIndex = Math.min(paletteIndex, Math.max(0, paletteItems.length - 1));
+  const list = document.getElementById('paletteList');
+  list.replaceChildren(...paletteItems.map((item, index) => {
+    const row = element('button', `palette-item ${index === paletteIndex ? 'active' : ''}`);
+    row.type = 'button';
+    row.append(element('span', 'palette-item-label', item.label), element('span', 'palette-item-hint', item.hint));
+    row.addEventListener('click', async () => { await closePalette(); await item.run(); });
+    return row;
+  }));
+}
+
+async function openPalette() {
+  if (paletteOpen || controlOpen) return;
+  paletteOpen = true;
+  paletteIndex = 0;
+  document.getElementById('commandPalette').classList.remove('hidden');
+  await api.layout.setMode('control-center');
+  const input = document.getElementById('paletteInput');
+  input.value = '';
+  renderPalette();
+  input.focus();
+}
+
+async function closePalette() {
+  if (!paletteOpen) return;
+  paletteOpen = false;
+  document.getElementById('commandPalette').classList.add('hidden');
+  if (!controlOpen) await api.layout.setMode('cockpit');
+}
+
+document.getElementById('paletteButton')?.addEventListener('click', openPalette);
+document.getElementById('paletteInput')?.addEventListener('input', () => { paletteIndex = 0; renderPalette(); });
+document.getElementById('commandPalette')?.addEventListener('click', event => {
+  if (event.target.id === 'commandPalette') closePalette();
+});
+
+window.addEventListener('keydown', async event => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    if (paletteOpen) await closePalette(); else await openPalette();
+    return;
+  }
+  if (paletteOpen) {
+    if (event.key === 'Escape') { await closePalette(); return; }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      paletteIndex = Math.max(0, Math.min(paletteItems.length - 1,
+        paletteIndex + (event.key === 'ArrowDown' ? 1 : -1)));
+      renderPalette();
+      return;
+    }
+    if (event.key === 'Enter' && paletteItems[paletteIndex]) {
+      const item = paletteItems[paletteIndex];
+      await closePalette();
+      await item.run();
+    }
+    return;
+  }
+  if (event.key === 'Escape' && controlOpen) { closeControlCenter(); return; }
+  const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '')
+    || document.activeElement?.isContentEditable;
+  if (!typing && !event.ctrlKey && !event.metaKey && !event.altKey && /^[1-9]$/.test(event.key)) {
+    const ids = chipOrder(stagePaneOrder);
+    const id = ids[Number(event.key) - 1];
+    if (id) focusPaneById(id);
+  }
 });
 
 (async () => {

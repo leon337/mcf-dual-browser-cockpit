@@ -14,6 +14,7 @@ test('control settings expose safe, deterministic defaults', () => {
     refreshIntervalMs: 3000,
     eventLimit: 50,
     lazyRestorePanes: true,
+    compactChrome: true,
   });
 });
 
@@ -33,6 +34,7 @@ test('control settings accept all supported preferences', () => {
     refreshIntervalMs: 5000,
     eventLimit: 100,
     lazyRestorePanes: true,
+    compactChrome: true,
   });
 });
 
