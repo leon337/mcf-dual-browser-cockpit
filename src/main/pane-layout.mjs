@@ -8,6 +8,31 @@ const finiteNumber = (value, name, { min = 0 } = {}) => {
 
 export const STAGE_MODES = Object.freeze(['1x', '2x', '2x2']);
 
+/**
+ * Chrome vertical budget per mode. Classic: appbar 48 + stage strip 36 +
+ * pane toolbar (meta + address bar) 64 + statusbar 28 = 176px.
+ * Compact (approved redesign): single 36px top bar (agent chips, search,
+ * grid modes, bridge/takeover/pause icons) + 28px pane title strip, no
+ * stage strip, no per-pane address bar, no statusbar = 64px.
+ */
+export const CHROME_LAYOUTS = Object.freeze({
+  classic: Object.freeze({
+    appBarHeight: 48, stageStripHeight: 36, paneToolbarHeight: 64, statusHeight: 28,
+  }),
+  compact: Object.freeze({
+    appBarHeight: 36, stageStripHeight: 0, paneToolbarHeight: 28, statusHeight: 0,
+  }),
+});
+
+export function chromeLayoutFor(compactChrome = true) {
+  const layout = compactChrome ? CHROME_LAYOUTS.compact : CHROME_LAYOUTS.classic;
+  return {
+    ...layout,
+    totalChromeHeight: layout.appBarHeight + layout.stageStripHeight
+      + layout.paneToolbarHeight + layout.statusHeight,
+  };
+}
+
 export function normalizeStageMode(value = '1x') {
   const mode = String(value || '1x').trim().toLowerCase();
   return STAGE_MODES.includes(mode) ? mode : '1x';

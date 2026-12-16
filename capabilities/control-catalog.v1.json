@@ -469,6 +469,45 @@
       "authority": "trusted-renderer",
       "risk": "closes-browser-surface",
       "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "paletteButton",
+      "selector": "#paletteButton",
+      "tag": "button",
+      "label": "Buscar agente ou comando (Ctrl+K)",
+      "native": true,
+      "visibleConditional": false,
+      "action": "palette.open",
+      "channel": "layout:set-mode",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "paletteInput",
+      "selector": "#paletteInput",
+      "tag": "input",
+      "label": "Filtro da paleta de comando",
+      "native": true,
+      "visibleConditional": true,
+      "action": "palette.filter",
+      "channel": "layout:set-mode",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "settingsCompactChrome",
+      "selector": "#settingsCompactChrome",
+      "tag": "input",
+      "label": "Chrome compacto (redesign)",
+      "native": true,
+      "visibleConditional": false,
+      "action": "settings.save via form",
+      "channel": "settings:save",
+      "authority": "trusted-renderer",
+      "risk": "writes-settings",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
     }
   ],
   "ipcChannels": [

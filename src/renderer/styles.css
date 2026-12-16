@@ -847,3 +847,112 @@ body.control-mode .statusbar .dot { box-shadow: none; }
   .pane-shell { min-height:360px; }
   .app-actions .security { display:none; }
 }
+
+/* ===== Redesign compacto (aprovado): chrome ~176px -> ~64px =====
+   Barra superior unica de 36px (agentes como chips com status, busca/comando
+   Ctrl+K, grades 1x/2x/2x2, icones controle/bridge/assumir/pausar) + faixa
+   de titulo de 28px por painel. Sem barra de endereco no modo agente (URL no
+   menu ⋯/tooltip), sem faixa de abas, sem barra de status. */
+.agent-chips { display: none; }
+body.compact-chrome .agent-chips {
+  display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0;
+  overflow-x: auto; scrollbar-width: none;
+}
+body.compact-chrome .agent-chips::-webkit-scrollbar { display: none; }
+.agent-chip {
+  height: 26px; display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
+  padding: 0 7px 0 3px; border: 1px solid #28374c; border-radius: 999px;
+  background: #121b27; color: #9cb0c9; font-size: 11px; cursor: pointer;
+}
+.agent-chip:hover { background: #192638; border-color: #3f5777; color: #e6f0fc; }
+.agent-chip.visible { background: #1a2a40; border-color: #4d78b0; color: #eef5ff; font-weight: 600; }
+.agent-chip.agent-active { border-color: #39c774; box-shadow: 0 0 0 1px rgba(67,209,122,.25); }
+.agent-chip.auth-required { border-color: #c97f26; }
+.agent-chip.suspended { opacity: .55; border-style: dashed; }
+.agent-chip.core { opacity: .85; }
+.agent-avatar {
+  width: 20px; height: 20px; display: inline-grid; place-items: center;
+  border-radius: 50%; font-size: 10px; font-weight: 800;
+  background: #23314a; border: 1px solid #3a5278; color: #b7d0f9;
+}
+.agent-avatar.agent { background: #173126; border-color: #2f654b; color: #9ce7b7; }
+.agent-avatar.web { background: #1a2d3d; border-color: #346082; color: #95d5ff; }
+.agent-chip-name { max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-chip-suspended { font-size: 9px; }
+
+body.compact-chrome .appbar { height: 36px; gap: 8px; padding: 0 8px; }
+body.compact-chrome .brand-group { min-width: 0; }
+body.compact-chrome .brand-group > div:last-child,
+body.compact-chrome .security,
+body.compact-chrome .pane-count,
+body.compact-chrome .provider-select,
+body.compact-chrome .statusbar,
+body.compact-chrome .stage-strip { display: none; }
+body.compact-chrome .logo { width: 24px; height: 24px; font-size: 11px; border-radius: 6px; }
+body.compact-chrome .chat-actions { margin: 0; gap: 6px; }
+body.compact-chrome .compact-button { min-height: 26px; padding: 0 8px; font-size: 11px; }
+body.compact-chrome .control-entry { height: 26px; min-height: 26px; padding: 0 8px; font-size: 11px; }
+body.compact-chrome .control-entry span:last-child { display: none; }
+body.compact-chrome .bridge-button { height: 26px; padding: 0 7px; font-size: 10px; }
+body.compact-chrome .chip { height: 26px; padding: 0 7px; font-size: 10px; }
+body.compact-chrome .icon-only { width: 26px; height: 26px; }
+body.compact-chrome .stage-mode-btn { height: 24px; }
+body.compact-chrome .palette-button span { color: var(--muted); font-size: 9px; }
+
+body.compact-chrome .cockpit-workspace { height: calc(100vh - 36px); }
+body.compact-chrome .control-center { top: 36px; bottom: 0; }
+body.compact-chrome .toast { bottom: 12px; }
+
+body.compact-chrome .pane-toolbar { height: 28px; min-height: 28px; position: relative; }
+body.compact-chrome .pane-meta { height: 28px; min-height: 28px; padding: 0 6px; gap: 5px; border-bottom: 0; }
+body.compact-chrome .pane-name { font-size: 11px; }
+body.compact-chrome .engine, body.compact-chrome .loading-label { display: none; }
+body.compact-chrome .owner-badge { width: 18px; height: 18px; font-size: 9px; }
+.pane-suspend, .pane-menu-btn {
+  margin-left: 2px; height: 20px; padding: 0 5px; border: 1px solid #30425a;
+  border-radius: 5px; background: #141f2e; color: #9fb3cc; font-size: 10px; cursor: pointer;
+}
+.pane-suspend:hover { border-color: #c97f26; color: #ffd479; }
+.pane-menu-btn:hover { border-color: #5b89c4; color: #d9eaff; }
+body:not(.compact-chrome) .pane-menu-btn, body:not(.compact-chrome) .pane-menu-close { display: none; }
+
+/* Menu ⋯ do painel: sobrepoe a faixa de titulo (28px) com endereco + acoes,
+   porque a WebContentsView nativa cobre qualquer dropdown abaixo dela. */
+body.compact-chrome .nav-row { display: none; }
+body.compact-chrome .pane-shell.menu-open .nav-row {
+  display: flex; position: absolute; inset: 0; height: 28px; min-height: 28px;
+  padding: 2px 5px; gap: 4px; background: #101925; z-index: 5;
+}
+body.compact-chrome .nav-row .nav, body.compact-chrome .nav-row .go {
+  height: 23px; min-width: 25px; padding: 0 5px; font-size: 11px;
+}
+body.compact-chrome .pane-address { height: 23px; font-size: 10px; }
+
+.pane-resume {
+  border: 1px dashed #3a4b64; border-radius: 8px; background: rgba(18,26,37,.6);
+  color: #97a9c1; padding: 10px 14px; font-size: 12px; cursor: pointer;
+}
+.pane-resume:hover { border-color: #6d97ca; color: #d7e7fb; }
+
+/* Paleta de comando Ctrl+K (views nativas ocultas enquanto aberta). */
+.command-palette {
+  position: fixed; inset: 0; z-index: 300; display: flex;
+  justify-content: center; align-items: flex-start; padding-top: 64px;
+  background: rgba(5, 8, 12, .55);
+}
+.palette-box {
+  width: min(560px, 92vw); border: 1px solid #364861; border-radius: 12px;
+  background: #111a26; box-shadow: 0 18px 48px rgba(0,0,0,.5); overflow: hidden;
+}
+.palette-input {
+  width: 100%; height: 44px; padding: 0 14px; border: 0; border-bottom: 1px solid #263449;
+  background: transparent; color: var(--text); font-size: 14px; outline: none; user-select: text;
+}
+.palette-list { max-height: 46vh; overflow-y: auto; padding: 6px; }
+.palette-item {
+  width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  padding: 8px 10px; border: 0; border-radius: 7px; background: transparent;
+  color: #c8d6e8; font-size: 13px; text-align: left; cursor: pointer;
+}
+.palette-item.active, .palette-item:hover { background: #1d2f47; color: #ffffff; }
+.palette-item-hint { color: var(--muted); font-size: 11px; white-space: nowrap; }

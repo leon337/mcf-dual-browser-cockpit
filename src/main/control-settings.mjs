@@ -9,6 +9,9 @@ export const DEFAULT_CONTROL_SETTINGS = Object.freeze({
   // Boot leve (#603): restore only core+pinned+visible panes live;
   // the rest restore suspended and recreate on focus.
   lazyRestorePanes: true,
+  // Redesign compacto aprovado: barra unica ultrafina + faixa de titulo
+  // fina por painel (chrome ~176px -> ~64px). Desligar volta ao classico.
+  compactChrome: true,
 });
 
 const LAYOUTS = new Set(['balanced', 'leandro', 'mestre']);
@@ -38,6 +41,9 @@ export function normalizeControlSettings(input = {}) {
     lazyRestorePanes: typeof value.lazyRestorePanes === 'boolean'
       ? value.lazyRestorePanes
       : DEFAULT_CONTROL_SETTINGS.lazyRestorePanes,
+    compactChrome: typeof value.compactChrome === 'boolean'
+      ? value.compactChrome
+      : DEFAULT_CONTROL_SETTINGS.compactChrome,
   };
 }
 
@@ -64,6 +70,9 @@ export function validateControlSettings(input) {
   }
   if (input.lazyRestorePanes !== undefined && typeof input.lazyRestorePanes !== 'boolean') {
     return { ok: false, error: 'lazyRestorePanes_must_be_boolean' };
+  }
+  if (input.compactChrome !== undefined && typeof input.compactChrome !== 'boolean') {
+    return { ok: false, error: 'compactChrome_must_be_boolean' };
   }
   return { ok: true, settings: normalizeControlSettings(input) };
 }
