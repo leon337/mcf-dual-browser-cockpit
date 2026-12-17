@@ -25,6 +25,7 @@ import {
 } from './pane-zoom.mjs';
 import { applyPaneViewBounds } from './pane-view-bounds.mjs';
 import { suspensionBlockReason, planBootPanes } from './pane-suspension.mjs';
+import { BATON_SCHEMA, createBatonStore, batonMatchesPane } from './baton.mjs';
 import { AUTH_PROBE_SCRIPT, classifyAuthSurface } from './auth-detector.mjs';
 import { observeTurns, observeTurnNodes, findSendControl } from './message-dom.mjs';
 import { isAllowedNavigationUrl, windowOpenDecision } from './window-open-policy.mjs';
@@ -97,6 +98,9 @@ let currentDisplayMode = 'cockpit';
 let lastPaneLayoutDeferral = null;
 let controlSettings = { ...DEFAULT_CONTROL_SETTINGS };
 let bridge = null;
+// Bastao visivel (#614): estado por missao, persistido em baton-state.json
+// (mesmo padrao atomico de control-settings.json; sobrevive a reinicio).
+let batonStore = createBatonStore();
 let paneAgentRuntime = null;
 let restoredRuntimeState = null;
 let runtimePersistTimer = null;
@@ -2008,6 +2012,8 @@ function getStageState() {
     agentActivePaneId,
     controlOwner: bridge?.paused ? 'human' : controlOwner,
     compactChrome: controlSettings.compactChrome !== false,
+    visibleBaton: controlSettings.visibleBaton !== false,
+    batons: batonStore.list(),
     gridProportions: gridProportionsByMode,
     window: windowState(),
     maxPanes: MAX_PANES_PER_INSTANCE,
@@ -2265,6 +2271,8 @@ function createWindow() {
       await paneAgentRuntime?.requestMissionCancellation(input ?? {})
       ?? { ok: false, error: 'agent_lifecycle_runtime_unavailable' }
     ),
+    getBaton: getBatonState,
+    transferBaton,
     onEvent: emitBridgeEvent,
   });
 
@@ -2422,9 +2430,13 @@ function getPaneProvider(pane) {
 }
 
 function listPaneStates() {
+  const batons = batonStore.list();
   return paneRegistry.list().map((pane) => {
     const wc = getPane(pane.id);
+    const heldBatons = batons.filter(baton => batonMatchesPane(baton, pane));
     return {
+      holdsBaton: heldBatons.length > 0,
+      batonMissions: heldBatons.map(baton => baton.missionId),
       id: pane.id,
       pane: pane.id,
       provider: pane.provider,
@@ -2700,6 +2712,47 @@ function controlSettingsFile() {
   return path.join(app.getPath('userData'), 'control-settings.json');
 }
 
+function batonStateFile() {
+  return path.join(app.getPath('userData'), 'baton-state.json');
+}
+
+function loadBatonState() {
+  try {
+    const parsed = JSON.parse(readFileSync(batonStateFile(), 'utf8'));
+    if (parsed?.schema === BATON_SCHEMA) return createBatonStore(parsed);
+  } catch {}
+  return createBatonStore();
+}
+
+function persistBatonState() {
+  atomicJson(batonStateFile(), batonStore.snapshot());
+}
+
+function getBatonState(missionId) {
+  if (missionId) return { baton: batonStore.get(missionId) };
+  return { batons: batonStore.list() };
+}
+
+function transferBaton(input) {
+  const result = batonStore.transfer(input ?? {});
+  if (!result.ok) return result;
+  try { persistBatonState(); } catch (error) {
+    return { ok: false, error: 'baton_persist_failed', message: error.message };
+  }
+  emitBridgeEvent({
+    level: 'info',
+    message: `Bastao ${result.baton.missionId}: ${result.baton.previousHolder || '-'} -> ${result.baton.holder}`
+      + ` (revisor ${result.baton.reviewer || '-'}, aprovador ${result.baton.approver || '-'})`,
+  });
+  // Re-render dos chips sem roubar foco: mesmo canal 'layout' do relayout.
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('browser:state', {
+      pane: 'layout', panes: listPaneStates(), ...getStageState(),
+    });
+  }
+  return result;
+}
+
 function loadControlSettings() {
   try {
     const parsed = JSON.parse(readFileSync(controlSettingsFile(), 'utf8'));
@@ -2967,6 +3020,7 @@ app.whenReady().then(() => {
   if (!ownsInstance) return;
   app.setAccessibilitySupportEnabled(true);
   controlSettings = loadControlSettings();
+  batonStore = loadBatonState();
   restoredRuntimeState = loadRuntimeState();
   const savedSplit = Number(restoredRuntimeState?.splitRatio);
   if (Number.isFinite(savedSplit)) splitRatio = Math.min(0.72, Math.max(0.28, savedSplit));

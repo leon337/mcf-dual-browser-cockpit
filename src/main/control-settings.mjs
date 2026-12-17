@@ -16,6 +16,9 @@ export const DEFAULT_CONTROL_SETTINGS = Object.freeze({
   // minimizar/maximizar/fechar integrados na barra fina. Mudar exige
   // reiniciar o cockpit (frame e definido na criacao da janela).
   framelessWindow: true,
+  // Bastao visivel (#614): badge no chip do agente detentor + tooltip com
+  // revisor/aprovador. Desligar esconde o badge; o estado/API continuam.
+  visibleBaton: true,
 });
 
 const LAYOUTS = new Set(['balanced', 'leandro', 'mestre']);
@@ -51,6 +54,9 @@ export function normalizeControlSettings(input = {}) {
     framelessWindow: typeof value.framelessWindow === 'boolean'
       ? value.framelessWindow
       : DEFAULT_CONTROL_SETTINGS.framelessWindow,
+    visibleBaton: typeof value.visibleBaton === 'boolean'
+      ? value.visibleBaton
+      : DEFAULT_CONTROL_SETTINGS.visibleBaton,
   };
 }
 
@@ -83,6 +89,9 @@ export function validateControlSettings(input) {
   }
   if (input.framelessWindow !== undefined && typeof input.framelessWindow !== 'boolean') {
     return { ok: false, error: 'framelessWindow_must_be_boolean' };
+  }
+  if (input.visibleBaton !== undefined && typeof input.visibleBaton !== 'boolean') {
+    return { ok: false, error: 'visibleBaton_must_be_boolean' };
   }
   return { ok: true, settings: normalizeControlSettings(input) };
 }

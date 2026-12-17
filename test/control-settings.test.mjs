@@ -16,6 +16,7 @@ test('control settings expose safe, deterministic defaults', () => {
     lazyRestorePanes: true,
     compactChrome: true,
     framelessWindow: true,
+    visibleBaton: true,
   });
 });
 
@@ -37,6 +38,7 @@ test('control settings accept all supported preferences', () => {
     lazyRestorePanes: true,
     compactChrome: true,
     framelessWindow: true,
+    visibleBaton: true,
   });
 });
 

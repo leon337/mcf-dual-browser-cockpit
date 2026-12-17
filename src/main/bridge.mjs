@@ -61,6 +61,8 @@ export class LocalAgentBridge {
     getAgentRecoveryCheckpoint = null,
     reconcileAgentMission = null,
     cancelAgentMission = null,
+    getBaton = null,
+    transferBaton = null,
     messageComposerReadyTimeoutMs = 30000,
     messageComposerReadyPollMs = 250,
     onEvent = () => {},
@@ -102,6 +104,8 @@ export class LocalAgentBridge {
     this.getAgentRecoveryCheckpoint = getAgentRecoveryCheckpoint;
     this.reconcileAgentMission = reconcileAgentMission;
     this.cancelAgentMission = cancelAgentMission;
+    this.getBaton = typeof getBaton === 'function' ? getBaton : null;
+    this.transferBaton = typeof transferBaton === 'function' ? transferBaton : null;
     this.messageComposerReadyTimeoutMs = Number.isFinite(messageComposerReadyTimeoutMs)
       ? Math.max(0, Number(messageComposerReadyTimeoutMs))
       : 30000;
@@ -320,7 +324,8 @@ export class LocalAgentBridge {
   // mission/message mutation: on 2026-12-13 a hung POST held the queue
   // (depth 13) and every focus/send from the Vision Lab timed out as
   // "bridge unavailable" while reads kept working.
-  static FAST_MUTATION_PATHS = new Set(['/v1/panes/focus', '/v1/capture-inline']); // capture-inline e leitura: nao espera a fila de mutacoes
+  // /v1/baton/transfer e sincrono e local (sem GUI/foco): nao espera a fila.
+  static FAST_MUTATION_PATHS = new Set(['/v1/panes/focus', '/v1/capture-inline', '/v1/baton/transfer']); // capture-inline e leitura: nao espera a fila de mutacoes
 
   #acquireMutation(req, res, path) {
     if (LocalAgentBridge.FAST_MUTATION_PATHS.has(path)) {
@@ -1123,6 +1128,17 @@ export class LocalAgentBridge {
         return json(res, 200, { ok: true, instanceId: this.instanceId, ...stage, panes });
       }
 
+      // Bastao visivel (#614): consulta do detentor/revisor/aprovador por
+      // missao. Sem parametro: lista todos; ?mission=<id>: um so (ou null).
+      if (req.method === 'GET' && requestUrl.pathname === '/v1/baton') {
+        if (typeof this.getBaton !== 'function') {
+          return json(res, 503, { ok: false, error: 'baton_unavailable' });
+        }
+        const mission = requestUrl.searchParams.get('mission');
+        const result = this.getBaton(mission || null);
+        return json(res, 200, { ok: true, instanceId: this.instanceId, ...result });
+      }
+
       if (req.method === 'GET' && requestUrl.pathname === '/v1/auth-status') {
         const requested = requestUrl.searchParams.get('pane');
         const inspectSingle = async (paneId) => {
@@ -1189,6 +1205,19 @@ export class LocalAgentBridge {
           });
         }
         if (this.paused) return json(res, 423, { ok: false, error: 'automation_paused' });
+      }
+
+      // Transferencia de bastao (#614): recusada (422) se faltar objetivo,
+      // estado, artefato, evidencia ou receptor. Nao toca GUI nem foco.
+      if (req.method === 'POST' && requestUrl.pathname === '/v1/baton/transfer') {
+        if (typeof this.transferBaton !== 'function') {
+          return json(res, 503, { ok: false, error: 'baton_unavailable' });
+        }
+        const body = await readJson(req);
+        const result = this.transferBaton(body ?? {});
+        const status = result?.ok ? 200
+          : result?.error === 'baton_transfer_incomplete' ? 422 : 400;
+        return json(res, status, result ?? { ok: false, error: 'baton_transfer_failed' });
       }
 
       if (req.method === 'POST' && requestUrl.pathname === '/v1/panes/open') {

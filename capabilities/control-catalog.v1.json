@@ -549,6 +549,19 @@
       "invocation": "UI only (trusted renderer); no generic HTTP executor"
     },
     {
+      "id": "settingsVisibleBaton",
+      "selector": "#settingsVisibleBaton",
+      "tag": "input",
+      "label": "Bastao visivel (badge do detentor no chip; missao #614)",
+      "native": true,
+      "visibleConditional": false,
+      "action": "settings.save via form",
+      "channel": "settings:save",
+      "authority": "trusted-renderer",
+      "risk": "writes-settings",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
       "id": "windowMinimize",
       "selector": "#windowMinimize",
       "tag": "button",
@@ -1096,6 +1109,20 @@
       "authorization": "ephemeral bearer token + instance header",
       "effect": "mutation",
       "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/baton",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; lists baton holders/reviewers/approvers per mission (#614)"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/baton/transfer",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; refused 422 unless objective, state, artifact, evidence and receiver are present; no GUI focus change"
     },
     {
       "method": "GET",
