@@ -100,6 +100,7 @@ export class LocalAgentBridge {
     this.paused = false;
     this.busy = false;
     this.mutationQueue = [];
+    this.livePaneOps = 0; // capture-inline em voo (#623)
     this.currentMutation = null;
     this.mutationQueueTimeoutMs = 20000;
     this.uploadDir = uploadDir;
@@ -350,7 +351,7 @@ export class LocalAgentBridge {
   // (depth 13) and every focus/send from the Vision Lab timed out as
   // "bridge unavailable" while reads kept working.
   // /v1/baton/transfer e sincrono e local (sem GUI/foco): nao espera a fila.
-  static FAST_MUTATION_PATHS = new Set(['/v1/panes/focus', '/v1/capture-inline', '/v1/inline-input', '/v1/baton/transfer']); // capture-inline e leitura: nao espera a fila de mutacoes
+  static FAST_MUTATION_PATHS = new Set(['/v1/panes/focus', '/v1/capture-inline', '/v1/baton/transfer']); // capture-inline e leitura: nao espera a fila de mutacoes
 
   #acquireMutation(req, res, path) {
     if (LocalAgentBridge.FAST_MUTATION_PATHS.has(path)) {
@@ -1441,6 +1442,11 @@ export class LocalAgentBridge {
           return json(res, 503, { ok: false, error: 'pane_management_unavailable' });
         }
         const body = await readJson(req);
+        // Espera captura ao vivo em voo terminar (fast-path) para nao
+        // destruir o webContents no meio dela.
+        for (let i = 0; i < 40 && this.livePaneOps > 0; i++) {
+          await new Promise(r => setTimeout(r, 50));
+        }
         const result = await this.suspendPane(body?.pane ?? body?.paneId ?? '');
         const status = result?.ok ? 200
           : result?.error === 'pane_not_found' ? 404 : 409;
@@ -1720,9 +1726,8 @@ export class LocalAgentBridge {
           || (req.method === 'POST' && requestUrl.pathname === '/v1/inline-input')) {
         const { pane } = this.#paneWebContents(body?.pane);
         if (!pane) return json(res, 400, { ok: false, error: 'valid_pane_required' });
-        if (typeof this.onAgentPaneActivity === 'function') {
-          try { this.onAgentPaneActivity(pane); } catch {}
-        }
+        // Sem onAgentPaneActivity: painel ao vivo e segundo plano,
+        // nao promove o painel ao palco do desktop (#623 revisao R1).
         if (requestUrl.pathname === '/v1/inline-input'
             && typeof this.getAgentRecoveryCheckpoint === 'function') {
           const checkpoint = await this.getAgentRecoveryCheckpoint({ pane });
@@ -1730,7 +1735,10 @@ export class LocalAgentBridge {
             return json(res, 409, { ok: false, error: 'recovery_required', pane, checkpoint });
           }
         }
-        const result = await this.#withBackgroundPane(pane, async (wc, prepared) => {
+        this.livePaneOps++;
+        let result;
+        try {
+          result = await this.#withBackgroundPane(pane, async (wc, prepared) => {
           if (!wc || wc.isDestroyed?.()) {
             return { status: 503, payload: { ok: false, pane, error: 'pane_unavailable' } };
           }
@@ -1787,7 +1795,8 @@ export class LocalAgentBridge {
             return { status: 400, payload: { ok: false, error: 'unsupported_kind' } };
           }
           return { status: 200, payload: { ok: true, pane, kind } };
-        });
+          });
+        } finally { this.livePaneOps--; }
         return json(res, result.status, result.payload);
       }
       const target = this.#automationTarget(body?.pane ?? requestUrl.searchParams.get('pane'));

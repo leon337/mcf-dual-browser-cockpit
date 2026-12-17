@@ -71,17 +71,21 @@ function loadBridge(force = false) {
 }
 
 async function bridgeCall(method, p, body) {
+  // Retry apenas quando seguro: GET (idempotente) ou 401 (nao executou,
+  // token velho apos restart). POST que falhou na rede pode ter
+  // executado — repetir duplicaria mensagem/input (#623 revisao R1).
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const { base, headers } = loadBridge(attempt > 0);
       const r = await fetch(base + p, { method, headers,
+        signal: AbortSignal.timeout(10000),
         body: body ? JSON.stringify(body) : undefined });
       const text = await r.text();
       let data; try { data = JSON.parse(text); } catch { data = { raw: text }; }
-      if (r.status === 401 && attempt === 0) continue; // token velho
+      if (r.status === 401 && attempt === 0) continue;
       return { status: r.status, data };
     } catch (error) {
-      if (attempt === 1) {
+      if (method !== 'GET' || attempt === 1) {
         throw Object.assign(new Error('cockpit_fechado'), { status: 503, cause: error });
       }
     }
@@ -122,13 +126,14 @@ button{border:0;border-radius:10px;background:#2f6fed;color:#fff;padding:0 16px;
 <div id="kbd"><input id="kbdText" placeholder="Digitar no painel" autocomplete="off">
 <button id="kbdInsert">Inserir</button><button id="kbdEnter">Enter</button><button id="kbdBack">⌫</button></div></div>
 <script>
-let current=null, live=null, viewport={width:1280,height:900}, frameTimer=null, frameUrl=null, wasSuspended=false;
+let current=null, live=null, viewport={width:1280,height:900}, frameTimer=null, frameUrl=null, wasSuspended=false, liveGen=0;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $=id=>document.getElementById(id);
 async function loadAgents(){
   const r=await fetch('api/agents'); const d=await r.json();
   if(!d.ok){$('agents').innerHTML='<div class="notice">O Multichat está fechado no computador. Abra ele lá e atualize esta página — o celular é a janela, o trabalho acontece no computador.</div>';return;}
   $('agents').innerHTML=d.agents.map(a=>
-    '<div class="agent"><div><b>'+a.name+'</b> <span class="'+(a.suspended?'off':'on')+'">'+(a.suspended?'suspenso':'ativo')+'</span><br><small>'+a.profileId+'</small></div>'+
+    '<div class="agent"><div><b>'+esc(a.name)+'</b> <span class="'+(a.suspended?'off':'on')+'">'+(a.suspended?'suspenso':'ativo')+'</span><br><small>'+esc(a.profileId)+'</small></div>'+
     '<div class="acts"><button data-chat="'+a.id+'">Conversar</button>'+
     '<button class="live" data-live="'+a.id+'">Painel ao vivo</button></div></div>').join('')
     || '<div class="notice">Nenhum painel aberto no computador.</div>';
@@ -156,8 +161,9 @@ $('send').onsubmit=async e=>{e.preventDefault();const t=$('text').value.trim();i
 setInterval(()=>{if(current)refresh();},6000);
 
 // --- Painel ao vivo (#623): um painel por vez, fps adaptativo ---
-async function fetchFrame(){
-  if(!live||document.hidden){frameTimer=setTimeout(fetchFrame,800);return;}
+async function fetchFrame(gen){
+  if(gen!==liveGen)return;
+  if(!live||document.hidden){frameTimer=setTimeout(()=>fetchFrame(gen),800);return;}
   const t0=performance.now();
   try{
     const w=Math.min(1100,Math.max(480,Math.round(innerWidth*devicePixelRatio)));
@@ -177,24 +183,37 @@ async function fetchFrame(){
     $('liveStatus').textContent='Sem imagem — o Multichat pode ter fechado no computador.';
   }
   const dt=performance.now()-t0;
-  frameTimer=setTimeout(fetchFrame,Math.max(120,Math.min(1500,450-dt)));
+  if(gen===liveGen)frameTimer=setTimeout(()=>fetchFrame(gen),Math.max(120,Math.min(1500,450-dt)));
 }
 function openLive(id,name,suspended){live=id;wasSuspended=!!suspended;
   $('whoLive').textContent=name+' · painel ao vivo';
   $('list').style.display='none';$('live').style.display='flex';
   $('liveStatus').textContent=suspended?'Acordando o painel no computador…':'Conectando ao painel…';
-  fetchFrame();}
+  fetchFrame(++liveGen);}
 async function closeLive(){
-  const id=live, suspend=wasSuspended; live=null;
+  const id=live, suspend=wasSuspended; live=null; liveGen++;
   clearTimeout(frameTimer);
   $('live').style.display='none';$('list').style.display='block';
-  if(id&&suspend){try{await fetch('api/agents/'+encodeURIComponent(id)+'/suspend',{method:'POST'});}catch(e){}}
+  if(id&&suspend){try{await fetch('api/agents/'+encodeURIComponent(id)+'/suspend',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});}catch(e){}}
   loadAgents();}
 $('backLive').onclick=closeLive;
-async function sendInput(body){
+addEventListener('pagehide',()=>{
+  if(live&&wasSuspended){
+    navigator.sendBeacon('api/agents/'+encodeURIComponent(live)+'/suspend',
+      new Blob(['{}'],{type:'application/json'}));
+  }
+});
+let inputChain=Promise.resolve();
+function sendInput(body){
   if(!live)return;
-  try{await fetch('api/agents/'+encodeURIComponent(live)+'/input',
-    {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});}catch(e){}
+  const id=live;
+  inputChain=inputChain.then(async()=>{
+    try{
+      const r=await fetch('api/agents/'+encodeURIComponent(id)+'/input',
+        {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      if(!r.ok)$('liveStatus').textContent='Input recusado pelo computador ('+r.status+').';
+    }catch(e){$('liveStatus').textContent='Input nao chegou ao computador.';}
+  });
 }
 function paneCoords(e){
   const r=$('frame').getBoundingClientRect();
@@ -246,6 +265,22 @@ export function createMobileServer({ call = bridgeCall, allowed = ALLOWED_USERS 
       if (route === '/health') return sendJson(res, 200, { ok: true, service: 'mcf-mobile' });
       if (!isAuthorized(req.headers, allowed)) {
         return sendJson(res, 401, { ok: false, error: 'unauthorized_tailnet_identity' });
+      }
+      if (req.method === 'POST') {
+        // Anti-CSRF (#623 revisao R1): identidade Tailscale sozinha nao
+        // basta; POST simples de outro site nao pode disparar input.
+        const ct = String(req.headers['content-type'] || '');
+        if (!ct.startsWith('application/json')) {
+          return sendJson(res, 415, { ok: false, error: 'json_required' });
+        }
+        const origin = req.headers.origin;
+        if (origin) {
+          let originHost = '';
+          try { originHost = new URL(origin).host; } catch {}
+          if (!originHost || originHost !== req.headers.host) {
+            return sendJson(res, 403, { ok: false, error: 'origin_nao_permitida' });
+          }
+        }
       }
       if (route === '/' || route === '/index.html') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8',
