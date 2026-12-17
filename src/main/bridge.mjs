@@ -27,7 +27,10 @@ import {
   buildInsertVerificationProbe,
   buildSendActionProbe,
   buildPostSendCheckProbe,
+  buildWakeBeforeSendProbe,
+  buildWakeDomClickProbe,
 } from './dom-probes/composer.mjs';
+import { wakeBeforeSend as runWakeBeforeSend } from './wake-before-send.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -66,6 +69,11 @@ export class LocalAgentBridge {
     transferBaton = null,
     messageComposerReadyTimeoutMs = 30000,
     messageComposerReadyPollMs = 250,
+    messageVerifyAttempts = 100,
+    messageVerifyPollMs = 150,
+    // Wake-before-send (#614): objeto sobrescreve WAKE_DEFAULTS;
+    // false desliga o passo (kill switch), null usa os defaults.
+    wakeBeforeSend = null,
     onEvent = () => {},
     createServer = null,
   }) {
@@ -115,8 +123,20 @@ export class LocalAgentBridge {
     this.messageComposerReadyPollMs = Number.isFinite(messageComposerReadyPollMs)
       ? Math.max(1, Number(messageComposerReadyPollMs))
       : 250;
+    this.messageVerifyAttempts = Number.isFinite(messageVerifyAttempts)
+      ? Math.max(1, Math.floor(Number(messageVerifyAttempts)))
+      : 100;
+    this.messageVerifyPollMs = Number.isFinite(messageVerifyPollMs)
+      ? Math.max(1, Number(messageVerifyPollMs))
+      : 150;
+    this.wakeBeforeSendConfig = wakeBeforeSend === false
+      ? false
+      : (wakeBeforeSend && typeof wakeBeforeSend === 'object' ? wakeBeforeSend : {});
     this.generationStalls = new GenerationStallTracker();
     this.uncertainMessageSends = new Map();
+    // Ultima atividade confirmada por painel, para o wake-before-send
+    // reconhecer painel ja acordado/recem-usado e nao atrasar a toa.
+    this.paneLastActivityAt = new Map();
     this.debuggerLocks = new WeakMap();
     this.onEvent = onEvent;
     this.server = null;
@@ -674,6 +694,46 @@ export class LocalAgentBridge {
     return result ?? { ok: false, cleaned: false, error: 'draft_cleanup_failed' };
   }
 
+  // Wake-before-send (#614): acorda chat ocioso ("dormindo") com clique
+  // sintetico de foco no composer via webContents.sendInputEvent e
+  // espera de prontidao com teto ~3s, ANTES de preencher/enviar. O input
+  // vai direto ao webContents do painel preparado em background (bounds
+  // reais atras do palco): nao traz o painel ao palco, nao e hit-test na
+  // janela e nao rouba o foco do SO/GUI do Leandro. Estrategia completa
+  // em wake-before-send.mjs. Vale para todo o caminho oficial, pois CLI
+  // (tools/mcf-msg.mjs), conector Gemini->Multichat (POST /v1/message) e
+  // agent-runtime convergem para #sendMessagePrepared.
+  async #wakeBeforeSend(pane, wc) {
+    if (this.wakeBeforeSendConfig === false) {
+      return { ok: true, skipped: true, degraded: false, reason: 'wake_disabled' };
+    }
+    const wake = await runWakeBeforeSend({
+      config: this.wakeBeforeSendConfig,
+      lastActivityAt: this.paneLastActivityAt.get(pane) ?? null,
+      probe: mode => wc.executeJavaScript(buildWakeBeforeSendProbe(mode), true),
+      click: async (probeState) => {
+        const rect = probeState?.composerRect;
+        const viewport = probeState?.viewport;
+        if (typeof wc.sendInputEvent === 'function'
+          && Number.isFinite(rect?.centerX) && Number.isFinite(rect?.centerY)) {
+          const clamp = (value, max) => Math.max(0,
+            Math.min(Math.round(value), Number.isFinite(max) && max > 0 ? max - 1 : Math.round(value)));
+          const x = clamp(rect.centerX, viewport?.width);
+          const y = clamp(rect.centerY, viewport?.height);
+          wc.sendInputEvent({ type: 'mouseMove', x, y });
+          wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+          wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+          return { method: 'sendInputEvent' };
+        }
+        const dom = await wc.executeJavaScript(buildWakeDomClickProbe(), true)
+          .catch(() => null);
+        return { method: dom?.ok ? 'dom' : 'none' };
+      },
+    });
+    if (wake?.ok) this.paneLastActivityAt.set(pane, Date.now());
+    return wake;
+  }
+
   async #sendMessage(target, message) {
     const { pane } = this.#paneWebContents(target);
     if (!pane) return { ok: false, error: 'invalid_message_target' };
@@ -720,6 +780,22 @@ export class LocalAgentBridge {
         pane,
         error: readiness?.error ?? 'chat_composer_not_ready',
         readiness: readiness?.readiness ?? null,
+      };
+    }
+
+    // Acordar antes de preencher (#614): chat ocioso preenchido e
+    // enviado direto fica "sempre enviando". Timeout duro aborta aqui,
+    // antes de digitar, com erro recuperavel e sem risco de duplicar.
+    const wake = await this.#wakeBeforeSend(pane, wc);
+    if (!wake?.ok) {
+      return {
+        ok: false,
+        pane,
+        error: wake?.error ?? 'chat_wake_timeout',
+        retrySafe: true,
+        recoveryRequired: false,
+        resent: false,
+        wake: wake ?? null,
       };
     }
 
@@ -901,8 +977,10 @@ export class LocalAgentBridge {
     let verification = null;
     // Web panes (Muse) navigate/render the new turn slower than the old
     // 20x150ms window; success breaks out early, so wait as long as Gemini.
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      await new Promise(resolve => setTimeout(resolve, 150));
+    // Janela padrao 100x150ms = 15s: alem disso e "sempre enviando" e o
+    // resultado traz diagnostico do estado real, sem reenviar (#614).
+    for (let attempt = 0; attempt < this.messageVerifyAttempts; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, this.messageVerifyPollMs));
       verification = await wc.executeJavaScript(`(() => {
         const baselineUrl = ${JSON.stringify(baselineUrl)};
         const expectedMessage = ${JSON.stringify(message)};
@@ -940,12 +1018,17 @@ export class LocalAgentBridge {
         });
         const { sent, conversationAdvanced, messageMatchesLastUserTurn,
           conversationBindingPreserved } = check;
+        // Status transiente da bolha ("Ainda enviando") como booleano de
+        // diagnostico, sem devolver texto da conversa (#614).
+        const sendingStatus = /(?:ainda enviando|enviando(?:\\.\\.\\.|…)|sending(?:\\.\\.\\.|…))\\s*(?:mensagem)?$/i
+          .test(String(observation.lastUserText || ''));
         return {
           ok: true,
           composerCleared,
           conversationAdvanced,
           messageMatchesLastUserTurn,
           conversationBindingPreserved,
+          sendingStatus,
           sent,
           url,
           userMessageCount: observation.userMessageCount,
@@ -971,7 +1054,23 @@ export class LocalAgentBridge {
         error: 'message_send_unconfirmed',
         retrySafe: false,
         recoveryRequired: true,
+        resent: false,
         method: sent.method ?? null,
+        wake,
+        // Diagnostico do estado real antes de qualquer acao (#614):
+        // mensagem presente no painel mas presa em "enviando" e
+        // diferente de mensagem ausente; nos dois casos nunca duplicar,
+        // reconciliar/inspecionar o painel primeiro.
+        diagnosis: {
+          stuckSending: verification?.sendingStatus === true,
+          messagePresentInPane: verification?.messageMatchesLastUserTurn === true,
+          composerCleared: verification?.composerCleared === true,
+          conversationAdvanced: verification?.conversationAdvanced === true,
+          pendingReconciliation: true,
+          autoReconcileScheduled: true,
+          verifyWindowMs: this.messageVerifyAttempts * this.messageVerifyPollMs,
+          nextStep: 'do_not_resend; check message-recovery and inspect pane',
+        },
         verification,
         cleanup,
       };
@@ -1018,12 +1117,14 @@ export class LocalAgentBridge {
       }
     }
 
+    this.paneLastActivityAt.set(pane, Date.now());
     this.onEvent({ level: 'ok', message: 'Bridge enviou mensagem confirmada para ' + pane + '.' });
     return {
       ok: true,
       pane,
       method: sent.method ?? null,
       deliveryConfirmed: true,
+      wake,
       backgroundPrepared: backgroundPrepared ? {
         wasSuspended: backgroundPrepared.wasSuspended === true,
         wasHidden: backgroundPrepared.wasHidden === true,

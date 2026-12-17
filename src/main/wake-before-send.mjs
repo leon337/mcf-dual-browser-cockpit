@@ -1,0 +1,284 @@
+/**
+ * Wake-before-send (#614).
+ *
+ * Relato do Leandro (2026-12-17): um chat Muse parado ha muito tempo fica
+ * "dormindo". Preencher o composer e enviar direto deixa a mensagem
+ * "sempre enviando" e nunca conclui; clicar dentro da area, aguardar
+ * ~3 segundos e so entao enviar acorda o agente e a mensagem sai.
+ *
+ * Estrategia (sem trazer o painel ao palco e sem roubar foco da GUI):
+ * 1. Sondar o composer. Painel "quente" (atividade confirmada do bridge
+ *    neste painel dentro de warmWindowMs) com composer focado e editavel
+ *    ja esta acordado: nao clica e nao atrasa.
+ * 2. Nos demais casos, um clique sintetico de foco no composer via
+ *    webContents.sendInputEvent (input entregue direto ao webContents do
+ *    painel oculto; nao e hit-test na janela nem foco do SO), com
+ *    fallback para foco/clique DOM quando sendInputEvent nao existe.
+ * 3. Aguardar prontidao observavel, com teto de timeoutMs (~3s):
+ *    - duro: composer presente e editavel;
+ *    - macio: composer focado, sem estado "enviando" previo (painel
+ *      frio) e DOM quieto apos a atividade de acordar.
+ *    Painel quente so precisa de foco+editavel apos warmMinDwellMs.
+ *    Painel frio acorda mais cedo apenas com sinal forte (rajada de
+ *    mutacoes DOM pos-clique seguida de quietude >= quietMs e pelo
+ *    menos coldMinDwellMs); sem esse sinal, espera coldFullDwellMs,
+ *    que reproduz os ~3s observados pelo Leandro sem virar sleep cego
+ *    maior que o teto.
+ * 4. Timeout duro (sem composer/editavel): aborta ANTES de preencher,
+ *    erro recuperavel e retrySafe, nada foi digitado nem enviado, logo
+ *    nao ha risco de duplicar. Timeout macio (duro ok, foco/quietude
+ *    nao confirmados): prossegue uma unica vez com degraded=true, para
+ *    nao criar um novo modo de falha em provedores cujo foco nao e
+ *    observavel em painel oculto; a confirmacao pos-envio e a
+ *    reconciliacao existentes continuam valendo e nunca reenviam cego.
+ *
+ * A sonda e o clique sao injetados para teste unitario com relogio falso.
+ * Nenhum texto de mensagem atravessa este modulo.
+ */
+
+export const WAKE_DEFAULTS = Object.freeze({
+  timeoutMs: 3000,
+  pollMs: 150,
+  warmWindowMs: 60000,
+  warmMinDwellMs: 200,
+  coldMinDwellMs: 1500,
+  coldFullDwellMs: 2700,
+  quietMs: 600,
+});
+
+function normalizeConfig(config = {}) {
+  const merged = { ...WAKE_DEFAULTS, ...(config && typeof config === 'object' ? config : {}) };
+  const num = (value, fallback, min) => (Number.isFinite(Number(value))
+    ? Math.max(min, Number(value))
+    : fallback);
+  const timeoutMs = num(merged.timeoutMs, WAKE_DEFAULTS.timeoutMs, 0);
+  return {
+    timeoutMs,
+    pollMs: num(merged.pollMs, WAKE_DEFAULTS.pollMs, 1),
+    warmWindowMs: num(merged.warmWindowMs, WAKE_DEFAULTS.warmWindowMs, 0),
+    warmMinDwellMs: Math.min(timeoutMs, num(merged.warmMinDwellMs, WAKE_DEFAULTS.warmMinDwellMs, 0)),
+    coldMinDwellMs: Math.min(timeoutMs, num(merged.coldMinDwellMs, WAKE_DEFAULTS.coldMinDwellMs, 0)),
+    coldFullDwellMs: Math.min(timeoutMs, num(merged.coldFullDwellMs, WAKE_DEFAULTS.coldFullDwellMs, 0)),
+    quietMs: num(merged.quietMs, WAKE_DEFAULTS.quietMs, 0),
+  };
+}
+
+/**
+ * Classifica uma leitura da sonda de wake. `known=false` quando a sonda
+ * nao devolveu o contrato esperado (ex.: mock antigo ou pagina que nao
+ * executou o probe): nesse caso o wake e pulado de forma degradada, sem
+ * atraso, em vez de inventar um bloqueio novo no caminho de envio.
+ */
+export function classifyWakeProbe(probe) {
+  if (!probe || typeof probe !== 'object' || typeof probe.composerPresent !== 'boolean') {
+    return {
+      known: false,
+      hardReady: false,
+      focused: false,
+      editable: false,
+      priorSending: false,
+      generationActive: false,
+    };
+  }
+  const editable = probe.composerPresent === true && probe.composerEditable === true;
+  return {
+    known: true,
+    hardReady: editable,
+    focused: probe.composerFocused === true,
+    editable,
+    priorSending: probe.priorSending === true,
+    generationActive: probe.generationActive === true,
+  };
+}
+
+function summarizeProbe(probe, classification) {
+  if (!classification.known) return null;
+  return {
+    composerPresent: probe.composerPresent === true,
+    composerEditable: probe.composerEditable === true,
+    composerFocused: classification.focused,
+    priorSending: classification.priorSending,
+    generationActive: classification.generationActive,
+    visibility: typeof probe.visibility === 'string' ? probe.visibility : null,
+    mutations: Number.isFinite(Number(probe.mutations)) ? Number(probe.mutations) : null,
+    msSinceLastMutation: Number.isFinite(Number(probe.msSinceLastMutation))
+      ? Number(probe.msSinceLastMutation)
+      : null,
+  };
+}
+
+/**
+ * Executa o passo de acordar.
+ *
+ * @param {object} deps
+ * @param {(mode: 'reset'|'poll'|'cleanup') => Promise<object>} deps.probe
+ * @param {(probe: object|null) => Promise<{method: string}|void>} deps.click
+ * @param {number|null} [deps.lastActivityAt] ultima atividade confirmada
+ *   do bridge neste painel (ms epoch), para detectar painel ja acordado.
+ * @param {() => number} [deps.now]
+ * @param {(ms: number) => Promise<void>} [deps.sleep]
+ * @param {object} [deps.config] sobrescritas de WAKE_DEFAULTS.
+ * @returns {Promise<object>} resultado sem texto de mensagem; `ok:false`
+ *   somente no timeout duro, sempre antes de preencher/enviar.
+ */
+export async function wakeBeforeSend({
+  probe,
+  click,
+  lastActivityAt = null,
+  now = () => Date.now(),
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  config = {},
+} = {}) {
+  const cfg = normalizeConfig(config);
+  const startedAt = now();
+  let polls = 0;
+  let clicked = false;
+  let clickMethod = null;
+  let lastProbe = null;
+  let lastClass = classifyWakeProbe(null);
+
+  const finish = (fields) => ({
+    clicked,
+    clickMethod,
+    polls,
+    waitedMs: Math.max(0, now() - startedAt),
+    timeoutMs: cfg.timeoutMs,
+    lastProbe: summarizeProbe(lastProbe, lastClass),
+    ...fields,
+  });
+
+  const readProbe = async (mode) => {
+    polls += 1;
+    lastProbe = await probe(mode);
+    lastClass = classifyWakeProbe(lastProbe);
+    return lastClass;
+  };
+
+  try {
+    let initial;
+    try {
+      initial = await readProbe('reset');
+    } catch (error) {
+      // A prontidao do composer ja passou antes do wake; se a sonda de
+      // wake falha, manter o comportamento anterior (degradado) em vez
+      // de bloquear um envio que antes funcionava.
+      return finish({
+        ok: true,
+        skipped: true,
+        degraded: true,
+        reason: 'wake_probe_failed',
+        detail: String(error?.message || error),
+      });
+    }
+
+    if (!initial.known) {
+      return finish({
+        ok: true,
+        skipped: true,
+        degraded: true,
+        reason: 'wake_probe_shape_unknown',
+      });
+    }
+
+    const warm = Number.isFinite(Number(lastActivityAt))
+      && startedAt - Number(lastActivityAt) <= cfg.warmWindowMs
+      && startedAt - Number(lastActivityAt) >= 0;
+
+    // Ja acordado e recem-usado: composer focado e editavel. O estado
+    // "enviando" da bolha anterior pode atrasar em relacao a confirmacao
+    // do bridge, por isso ele nao bloqueia o painel quente.
+    if (warm && initial.hardReady && initial.focused) {
+      return finish({
+        ok: true,
+        skipped: true,
+        degraded: false,
+        warm: true,
+        reason: 'already_awake_warm',
+      });
+    }
+
+    try {
+      const clickResult = await click(lastProbe);
+      clicked = true;
+      clickMethod = typeof clickResult?.method === 'string' ? clickResult.method : 'unknown';
+    } catch (error) {
+      // Clique falhou: o foco DOM do passo de preparo existente ainda
+      // acontece; seguir sondando e marcar degradado no resultado.
+      clicked = false;
+      clickMethod = 'failed';
+      lastProbe = { ...lastProbe, clickError: String(error?.message || error) };
+    }
+    const clickAt = now();
+
+    while (true) {
+      let current;
+      try {
+        current = await readProbe('poll');
+      } catch {
+        current = lastClass;
+      }
+      const elapsed = Math.max(0, now() - clickAt);
+      const mutations = Number(lastProbe?.mutations);
+      const msSinceLastMutation = Number(lastProbe?.msSinceLastMutation);
+      const mutationBurst = Number.isFinite(mutations) && mutations > 0;
+      const quiet = Number.isFinite(msSinceLastMutation)
+        && msSinceLastMutation >= cfg.quietMs;
+
+      let ready = false;
+      if (current.hardReady && current.focused) {
+        if (warm) {
+          ready = elapsed >= cfg.warmMinDwellMs;
+        } else if (!current.priorSending) {
+          ready = (mutationBurst && quiet && elapsed >= cfg.coldMinDwellMs)
+            || elapsed >= cfg.coldFullDwellMs;
+        }
+      }
+      if (ready) {
+        return finish({
+          ok: true,
+          skipped: false,
+          degraded: clickMethod === 'failed' || clickMethod === 'none',
+          warm,
+          reason: warm
+            ? 'warm_refocused'
+            : (mutationBurst && quiet && elapsed < cfg.coldFullDwellMs
+              ? 'cold_wake_activity_settled'
+              : 'cold_wake_dwell_elapsed'),
+        });
+      }
+
+      if (elapsed >= cfg.timeoutMs) break;
+      await sleep(Math.min(cfg.pollMs, cfg.timeoutMs - elapsed));
+    }
+
+    if (lastClass.hardReady) {
+      // Timeout macio: da para preencher/enviar uma unica vez; foco ou
+      // quietude nao foram observaveis (painel oculto pode nao expor
+      // foco). Nunca duplicar: quem chama segue o fluxo normal de
+      // confirmacao/reconciliacao, sem retry cego.
+      return finish({
+        ok: true,
+        skipped: false,
+        degraded: true,
+        timedOut: true,
+        warm,
+        reason: 'soft_readiness_timeout_proceed_once',
+      });
+    }
+
+    // Timeout duro: nada foi preenchido nem enviado.
+    return finish({
+      ok: false,
+      skipped: false,
+      degraded: true,
+      timedOut: true,
+      warm,
+      error: 'chat_wake_timeout',
+      retrySafe: true,
+      resent: false,
+      reason: 'composer_not_ready_after_wake',
+    });
+  } finally {
+    try { await probe('cleanup'); } catch { /* observador e descartavel */ }
+  }
+}
