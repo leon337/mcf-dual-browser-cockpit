@@ -42,6 +42,27 @@ export function chromeLayoutFor(compactChrome = true) {
   };
 }
 
+/**
+ * Window minimum size clamped to the display work area. A fixed 900px
+ * minimum wider than a portrait display's logical width makes the window
+ * manager refuse to maximize, so the minimum must never exceed the area
+ * the window has to fit into.
+ */
+export function windowMinimumSize(workArea, preferred = { width: 900, height: 620 }) {
+  const areaWidth = Number(workArea?.width);
+  const areaHeight = Number(workArea?.height);
+  // Cap at 75% of the area: a minimum equal to the full portrait width
+  // still blocks the window manager from maximizing into that area.
+  return {
+    width: Math.max(320, Math.min(preferred.width,
+      Number.isFinite(areaWidth) && areaWidth > 0
+        ? Math.floor(areaWidth * 0.75) : preferred.width)),
+    height: Math.max(320, Math.min(preferred.height,
+      Number.isFinite(areaHeight) && areaHeight > 0
+        ? Math.floor(areaHeight * 0.75) : preferred.height)),
+  };
+}
+
 export function normalizeStageMode(value = '1x') {
   const mode = String(value || '1x').trim().toLowerCase();
   return STAGE_MODES.includes(mode) ? mode : '1x';
@@ -57,8 +78,13 @@ export function stageSlotCapacity(stageMode = '1x') {
  * panes than the grade capacity shrink the grid (e.g. 2 panes in 3x3 use
  * 2 columns x 1 row) instead of leaving empty cells.
  */
-export function stageGridShape(stageMode = '1x', visibleCount = 0) {
-  const shape = STAGE_GRID_SHAPES[normalizeStageMode(stageMode)];
+export function stageGridShape(stageMode = '1x', visibleCount = 0, portrait = false) {
+  const base = STAGE_GRID_SHAPES[normalizeStageMode(stageMode)];
+  // Portrait displays transpose wide grades (3x2 -> 2 columns x 3 rows,
+  // 2x -> stacked) so panes keep usable width instead of squeezing.
+  const shape = portrait && base.columns > base.rows
+    ? { columns: base.rows, rows: base.columns }
+    : base;
   const count = Number.isInteger(visibleCount) && visibleCount > 0 ? visibleCount : 0;
   if (count <= 1) return { columns: 1, rows: 1 };
   const columns = Math.min(shape.columns, count);
@@ -348,14 +374,21 @@ export function calculateStageViewLayout({
   const hiddenStageIds = stageIds.slice(slotCapacity);
 
   const visibleCount = visibleStageIds.length;
-  const { columns: stageColumns, rows: stageRows } = stageGridShape(mode, visibleCount);
+  const portrait = viewHeight > viewWidth;
+  const { columns: stageColumns, rows: stageRows } = stageGridShape(mode, visibleCount, portrait);
   const stageTop = appBar + strip;
   const stageContentHeight = Math.max(120, totalHeight - strip);
-  const shape = STAGE_GRID_SHAPES[mode];
+  const baseShape = STAGE_GRID_SHAPES[mode];
+  const transposed = portrait && baseShape.columns > baseShape.rows;
+  const shape = transposed
+    ? { columns: baseShape.rows, rows: baseShape.columns }
+    : baseShape;
   const columnProportions = usedProportions(
-    gridProportions?.columns, shape.columns, stageColumns);
+    transposed ? gridProportions?.rows : gridProportions?.columns,
+    shape.columns, stageColumns);
   const rowProportions = usedProportions(
-    gridProportions?.rows, shape.rows, stageRows);
+    transposed ? gridProportions?.columns : gridProportions?.rows,
+    shape.rows, stageRows);
   const innerWidth = Math.max(stageColumns, Math.floor(stageWidth - gutter * (stageColumns - 1)));
   const columnWidths = trackSizes(columnProportions, innerWidth);
   const innerHeight = Math.max(stageRows,
