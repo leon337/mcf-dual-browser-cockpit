@@ -86,16 +86,21 @@ export function verifyUserTurnDelivery({
     || changedSignature || newChatConversation;
   // Muse web appends transient status ("Ainda enviando") and may render
   // markdown/truncation, so exact equality false-negatives a delivered
-  // message and locks the pane in reconciliation. Head+tail containment
-  // on the LATEST bubble is still conservative: a repeated identical
-  // message without a new turn fails conversationAdvanced above.
+  // message and locks the pane in reconciliation. Short messages match
+  // exactly only: with head === tail === expected, a substring check
+  // confirms delivery when another turn merely quotes the text,
+  // suppressing reconciliation for a message that never landed. Long
+  // messages anchor head at the start and tail at the end of the latest
+  // bubble, so a quote inside a different turn cannot pass while
+  // markdown rendering differences in the middle still can.
   const latestClean = latest.replace(/\s+(ainda enviando|enviando\.\.\.|sending\.\.\.)$/i, '');
   const head = expected.slice(0, 60);
   const tail = expected.length > 60 ? expected.slice(-60) : expected;
   const messageMatchesLastUserTurn = Boolean(expected)
     && (latestClean === expected
       || (gemini && latestClean.endsWith(' ' + expected))
-      || (latestClean.includes(head) && latestClean.includes(tail)));
+      || (expected.length > 60
+        && latestClean.startsWith(head) && latestClean.endsWith(tail)));
   const sent = Boolean(composerCleared) && conversationAdvanced
     && messageMatchesLastUserTurn && conversationBindingPreserved;
   return { sent, conversationAdvanced, messageMatchesLastUserTurn,
