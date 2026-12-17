@@ -40,6 +40,7 @@ export class LocalAgentBridge {
     openPane = null,
     closePane = null,
     focusPane = null,
+    prepareBackgroundPane = null,
     getStageState = null,
     inspectPaneAuth = null,
     onAgentPaneActivity = null,
@@ -78,6 +79,8 @@ export class LocalAgentBridge {
     this.openPane = typeof openPane === 'function' ? openPane : null;
     this.closePane = typeof closePane === 'function' ? closePane : null;
     this.focusPane = typeof focusPane === 'function' ? focusPane : null;
+    this.prepareBackgroundPane = typeof prepareBackgroundPane === 'function'
+      ? prepareBackgroundPane : null;
     this.getStageState = typeof getStageState === 'function' ? getStageState : null;
     this.inspectPaneAuth = typeof inspectPaneAuth === 'function' ? inspectPaneAuth : null;
     this.onAgentPaneActivity = typeof onAgentPaneActivity === 'function' ? onAgentPaneActivity : null;
@@ -380,6 +383,36 @@ export class LocalAgentBridge {
     return { pane, wc };
   }
 
+  // Prepara o painel para envio/leitura em segundo plano ANTES de obter o
+  // webContents (#614): painel suspenso nao tem webContents e painel fora
+  // do palco tem bounds 0/visibility hidden; obter o wc antes da retomada
+  // era a causa do 503 message_target_unavailable e do 422
+  // pane_page_load_timeout. Nunca traz ao palco nem rouba foco; restore()
+  // devolve o estado anterior (bounds do palco) ao fim da operacao.
+  async #prepareBackground(pane) {
+    if (this.prepareBackgroundPane) {
+      try {
+        const prepared = await this.prepareBackgroundPane({ pane, background: true });
+        return prepared && typeof prepared === 'object' ? prepared : { ok: true };
+      } catch (error) {
+        return { ok: false, error: 'background_prepare_failed',
+          detail: String(error?.message || error) };
+      }
+    }
+    try { await this.focusPane?.({ pane, fromAgent: true, background: true }); } catch {}
+    return { ok: true, legacyBackgroundFocus: true };
+  }
+
+  async #withBackgroundPane(pane, fn) {
+    const prepared = await this.#prepareBackground(pane);
+    try {
+      const { wc } = this.#paneWebContents(pane);
+      return await fn(wc, prepared);
+    } finally {
+      try { prepared?.restore?.(); } catch {}
+    }
+  }
+
   #automationTarget(value) {
     const requested = value == null || value === '' ? 'workspace' : value;
     const pane = normalizePaneTarget(requested);
@@ -476,6 +509,17 @@ export class LocalAgentBridge {
   async #reconcilePendingMessage(pane, wc) {
     const pending = this.uncertainMessageSends.get(pane);
     if (!pending) return { pending: false };
+    // Reconcilia com o painel preparado em background: sem bounds reais o
+    // innerText da bolha vem vazio e o pendente nunca confirma (#614).
+    return this.#withBackgroundPane(pane, async (preparedWc) => {
+      const liveWc = preparedWc && !preparedWc.isDestroyed?.() ? preparedWc : wc;
+      return this.#reconcilePendingMessagePrepared(pane, liveWc);
+    });
+  }
+
+  async #reconcilePendingMessagePrepared(pane, wc) {
+    const pending = this.uncertainMessageSends.get(pane);
+    if (!pending) return { pending: false };
     if (!wc || wc.isDestroyed?.()) return { pending: true, confirmed: false };
     const probe = await wc.executeJavaScript(`(() => {
       const observe = ${observeUserTurns.toString()};
@@ -516,7 +560,7 @@ export class LocalAgentBridge {
 
   async getMessageRecoveryStatus(target) {
     const { pane, wc } = this.#paneWebContents(target);
-    if (!pane || !wc) return { ok: false, error: 'message_target_unavailable' };
+    if (!pane) return { ok: false, error: 'message_target_unavailable' };
     const state = await this.#reconcilePendingMessage(pane, wc);
     return {
       ok: true, pane, ...state,
@@ -527,7 +571,7 @@ export class LocalAgentBridge {
 
   async acknowledgeUnconfirmedMessage(target, { confirm = false } = {}) {
     const { pane, wc } = this.#paneWebContents(target);
-    if (!pane || !wc) return { ok: false, error: 'message_target_unavailable' };
+    if (!pane) return { ok: false, error: 'message_target_unavailable' };
     if (confirm !== true) return { ok: false,
       error: 'explicit_delivery_reconciliation_required', pane };
     const outcome = await this.#reconcilePendingMessage(pane, wc);
@@ -605,10 +649,11 @@ export class LocalAgentBridge {
         && (!state?.readyState || state.readyState === 'complete')
         && state?.visibility !== 'hidden';
       stablePolls = loaded ? stablePolls + 1 : 0;
-      if (stablePolls >= 2) return { ok: true };
+      if (stablePolls >= 2) return { ok: true, visibility: state?.visibility ?? null };
       await new Promise(resolve => setTimeout(resolve, 200));
     }
-    return { ok: false, error: 'pane_page_load_timeout' };
+    return { ok: false, error: 'pane_page_load_timeout',
+      loading: wc.isLoading?.() === true };
   }
 
   async #cleanupComposerDraft(wc) {
@@ -626,9 +671,18 @@ export class LocalAgentBridge {
   }
 
   async #sendMessage(target, message) {
-    const { pane, wc } = this.#paneWebContents(target);
+    const { pane } = this.#paneWebContents(target);
     if (!pane) return { ok: false, error: 'invalid_message_target' };
-    if (!wc) return { ok: false, pane, error: 'message_target_unavailable' };
+    // Retoma suspenso e da bounds reais fora do palco ANTES de obter o
+    // webContents (#614 bugs 1-2), sem palco/foco; restore ao fim.
+    return this.#withBackgroundPane(pane, (wc, prepared) => {
+      if (!wc) return { ok: false, pane, error: 'message_target_unavailable',
+        backgroundPrepared: prepared ?? null };
+      return this.#sendMessagePrepared(pane, message, wc, prepared);
+    });
+  }
+
+  async #sendMessagePrepared(pane, message, wc, backgroundPrepared = null) {
     if (typeof wc.executeJavaScript !== 'function' || typeof wc.insertText !== 'function') {
       return { ok: false, pane, error: 'message_transport_unavailable' };
     }
@@ -646,13 +700,12 @@ export class LocalAgentBridge {
       }
     }
 
-    // Envio em segundo plano (CLI/MCP): NAO traz o painel ao palco nem
-    // rouba o foco da GUI do Leandro. backgroundThrottling ja e false;
-    // so retoma painel suspenso, sem reordenar o palco.
-    try { await this.focusPane?.({ pane, fromAgent: true, background: true }); } catch {}
+    // Painel ja preparado em segundo plano por #withBackgroundPane
+    // (retomado se suspenso, bounds reais fora do palco, sem foco).
     const pageLoaded = await this.#waitForPanePageLoaded(wc);
     if (!pageLoaded?.ok) {
-      return { ok: false, pane, error: pageLoaded?.error ?? 'pane_page_load_timeout' };
+      return { ok: false, pane, error: pageLoaded?.error ?? 'pane_page_load_timeout',
+        backgroundPrepared: backgroundPrepared ?? null, pageLoaded: pageLoaded ?? null };
     }
     await new Promise(resolve => setTimeout(resolve, 400));
 
@@ -967,6 +1020,10 @@ export class LocalAgentBridge {
       pane,
       method: sent.method ?? null,
       deliveryConfirmed: true,
+      backgroundPrepared: backgroundPrepared ? {
+        wasSuspended: backgroundPrepared.wasSuspended === true,
+        wasHidden: backgroundPrepared.wasHidden === true,
+      } : null,
       composerCleared: Boolean(verification.composerCleared),
       conversationAdvanced: Boolean(verification.conversationAdvanced),
       userMessageCount: verification.userMessageCount ?? null,
@@ -1453,7 +1510,8 @@ export class LocalAgentBridge {
         const pane = resolved.pane;
         const message = messageInput(body);
         if (!pane) return json(res, 400, { ok: false, error: 'valid_message_target_required' });
-        if (!resolved.wc) return json(res, 503, { ok: false, error: 'message_target_unavailable', pane });
+        // Painel suspenso/oculto e preparado em background dentro de
+        // #sendMessage (#614); nao recusar aqui por wc ainda nulo.
         if (!message) return json(res, 400, { ok: false, error: 'valid_message_required' });
         if (['chat', 'workspace'].includes(pane) && typeof this.getAgentRecoveryCheckpoint === 'function') {
           const checkpoint = await this.getAgentRecoveryCheckpoint({ pane });
@@ -1484,10 +1542,6 @@ export class LocalAgentBridge {
         if (unresolvedTargets.length) {
           return json(res, 400, { ok: false, error: 'valid_message_targets_required', invalidTargets: unresolvedTargets });
         }
-        const unavailableTargets = targets.filter(target => !this.#paneWebContents(target).wc);
-        if (unavailableTargets.length) {
-          return json(res, 503, { ok: false, error: 'message_targets_unavailable', unavailableTargets });
-        }
         if (typeof this.getAgentRecoveryCheckpoint === 'function') {
           const blockers = [];
           for (const targetPane of targets) {
@@ -1512,6 +1566,31 @@ export class LocalAgentBridge {
       }
 
       const body = req.method === 'POST' ? await readJson(req) : null;
+      // Leitura e recovery funcionam em painel suspenso/oculto: prepara em
+      // background (sem palco/foco) em vez de 503 do #automationTarget.
+      if (req.method === 'GET' && requestUrl.pathname === '/v1/message-recovery') {
+        const result = await this.getMessageRecoveryStatus(
+          requestUrl.searchParams.get('pane'));
+        return json(res, result.ok ? 200 : 503, result);
+      }
+      if (req.method === 'POST' && requestUrl.pathname === '/v1/message-recovery/acknowledge') {
+        const result = await this.acknowledgeUnconfirmedMessage(body?.pane, {
+          confirm: body?.confirm === true,
+        });
+        return json(res, result.ok ? 200 : 409, result);
+      }
+      if (req.method === 'GET' && requestUrl.pathname === '/v1/text') {
+        const { pane } = this.#paneWebContents(requestUrl.searchParams.get('pane'));
+        if (!pane) return json(res, 400, { ok: false, error: 'valid_pane_required' });
+        const result = await this.#withBackgroundPane(pane, async (wc, prepared) => {
+          if (!wc) return { ok: false, pane, error: 'pane_unavailable',
+            backgroundPrepared: prepared ?? null };
+          const text = await wc.executeJavaScript(
+            `(() => ({url: location.href, title: document.title, visibility: document.visibilityState, text: (document.body?.innerText || '').slice(0, 120000)}))()`, true);
+          return { ok: true, pane, page: text };
+        });
+        return json(res, result.ok ? 200 : 503, result);
+      }
       const target = this.#automationTarget(body?.pane ?? requestUrl.searchParams.get('pane'));
       if (!target.ok) {
         return json(res, target.status, {
