@@ -84,8 +84,18 @@ export function verifyUserTurnDelivery({
   // so a repeated identical message without a new turn cannot pass.
   const conversationAdvanced = changedId || increasedCount
     || changedSignature || newChatConversation;
+  // Muse web appends transient status ("Ainda enviando") and may render
+  // markdown/truncation, so exact equality false-negatives a delivered
+  // message and locks the pane in reconciliation. Head+tail containment
+  // on the LATEST bubble is still conservative: a repeated identical
+  // message without a new turn fails conversationAdvanced above.
+  const latestClean = latest.replace(/\s+(ainda enviando|enviando\.\.\.|sending\.\.\.)$/i, '');
+  const head = expected.slice(0, 60);
+  const tail = expected.length > 60 ? expected.slice(-60) : expected;
   const messageMatchesLastUserTurn = Boolean(expected)
-    && (latest === expected || (gemini && latest.endsWith(' ' + expected)));
+    && (latestClean === expected
+      || (gemini && latestClean.endsWith(' ' + expected))
+      || (latestClean.includes(head) && latestClean.includes(tail)));
   const sent = Boolean(composerCleared) && conversationAdvanced
     && messageMatchesLastUserTurn && conversationBindingPreserved;
   return { sent, conversationAdvanced, messageMatchesLastUserTurn,

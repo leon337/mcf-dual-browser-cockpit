@@ -2469,6 +2469,10 @@ function focusStagePane(input = {}) {
   const requested = typeof input === 'string' ? input : (input?.pane ?? input?.paneId ?? '');
   const id = paneRegistry.resolveId(requested);
   if (!id) return { ok: false, error: 'pane_not_found' };
+  if (input?.background) {
+    if (paneRegistry.isSuspended(id)) resumePaneView(id);
+    return { ok: true, paneId: id, background: true };
+  }
   if (input?.stageMode) {
     stageMode = normalizeStageMode(input.stageMode);
     maximizedPaneId = null;
