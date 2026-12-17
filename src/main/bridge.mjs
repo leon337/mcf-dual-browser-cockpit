@@ -631,7 +631,12 @@ export class LocalAgentBridge {
 
   // Apos alternar de painel, a pagina pode ainda estar carregando/renderizando.
   // Enviar nesse estado deixa a mensagem pendente e bloqueia por reconciliacao:
-  // espera load completo + readyState complete + visivel, estavel por 2 polls.
+  // espera load completo + readyState complete, estavel por 2 polls.
+  // visibilityState hidden NAO bloqueia (#614 rodada 2): painel fora do
+  // palco preparado em background tem bounds reais dentro da janela mas
+  // atras dos paineis visiveis, e o Chromium o marca hidden por oclusao;
+  // quem decide se da para enviar e a prontidao do composer (rect real),
+  // checada logo depois. Bloquear por hidden era o 422 da matriz.
   async #waitForPanePageLoaded(wc, timeoutMs = 15000) {
     if (typeof wc?.isLoading !== 'function') return { ok: true };
     const deadline = Date.now() + timeoutMs;
@@ -646,8 +651,7 @@ export class LocalAgentBridge {
         );
       } catch { state = null; }
       const loaded = wc.isLoading?.() !== true
-        && (!state?.readyState || state.readyState === 'complete')
-        && state?.visibility !== 'hidden';
+        && (!state?.readyState || state.readyState === 'complete');
       stablePolls = loaded ? stablePolls + 1 : 0;
       if (stablePolls >= 2) return { ok: true, visibility: state?.visibility ?? null };
       await new Promise(resolve => setTimeout(resolve, 200));

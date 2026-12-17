@@ -321,6 +321,9 @@ test('#614 bug 3: bubble status suffix never blocks delivery confirmation', () =
   assert.equal(verify(long, 'outra mensagem qualquer Entrega não confirmada Mensagem').sent, false);
   // Message that itself ends with the status words still confirms exact.
   assert.equal(verify('status: ainda enviando', 'status: ainda enviando').sent, true);
+  // Speaker-label prefix in the bubble innerText (Carlos live, rodada 2).
+  assert.equal(verify(long, 'Você: ' + long).sent, true);
+  assert.equal(verify(long, 'Você: ' + long + ' Ainda enviando').sent, true);
 });
 
 function fakeSendWc(state) {
@@ -407,9 +410,11 @@ test('#614 bug 2: hidden off-stage pane gets real bounds in background and sends
     listPanes: () => [{ id: 'pane-sofia', profileId: 'muse-leonardo-paulo', suspended: false }],
     focusPane: async () => { state.focusCalls += 1; },
     prepareBackgroundPane: async () => {
-      state.prepared += 1; state.visible = true;
+      // Bounds reais atras do palco: visibility segue hidden por oclusao
+      // e mesmo assim o envio prossegue (composer pronto decide).
+      state.prepared += 1;
       return { ok: true, wasSuspended: false, wasHidden: true,
-        restore: () => { state.restored += 1; state.visible = false; } };
+        restore: () => { state.restored += 1; } };
     },
     captureDir: '/tmp', instanceId: 'test-614-hidden',
     messageComposerReadyTimeoutMs: 1000, messageComposerReadyPollMs: 1,

@@ -68,7 +68,18 @@ const paneViews = new Map();
 // Paineis preparados para envio/leitura em background (#614): id -> refs.
 // Bounds reais fora da tela, sem palco/foco; restore devolve o palco.
 const backgroundPreparedPanes = new Map();
-const BACKGROUND_PANE_BOUNDS = { x: -10000, y: 0, width: 1280, height: 900 };
+// Bounds reais DENTRO da janela (fora da tela = visibility hidden por
+// oclusao, provado na matriz #614 rodada 1), atras dos paineis visiveis
+// (z-order baixo): pagina com viewport real sem cobrir o palco nem foco.
+function backgroundPaneBounds() {
+  let width = 1280; let height = 900;
+  try {
+    const [w, h] = mainWindow?.getContentSize?.() ?? [];
+    if (Number.isFinite(w) && w > 200) width = Math.min(1280, w);
+    if (Number.isFinite(h) && h > 200) height = Math.min(1200, h - 64);
+  } catch {}
+  return { x: 0, y: 64, width, height: Math.max(300, height) };
+}
 
 let mainWindow = null;
 let windowTeardown = Promise.resolve();
@@ -2515,15 +2526,17 @@ function reapplyBackgroundPaneBounds() {
     if (!view || view.webContents.isDestroyed()) continue;
     const bounds = view.getBounds();
     if (bounds.width < 100 || bounds.height < 100) {
-      view.setBounds({ ...BACKGROUND_PANE_BOUNDS });
+      view.setBounds(backgroundPaneBounds());
     }
   }
 }
 
 // Prepara painel para envio/leitura sem palco nem foco (#614 bugs 1-2):
 // retoma suspenso (sessao/login da particao persistem) e, se fora do
-// palco (bounds 0, visibility hidden), da bounds reais fora da tela para
-// a pagina ficar visible e o composer utilizavel. restore() (refcount)
+// palco (bounds 0, visibility hidden), da bounds reais dentro da janela
+// atras dos paineis visiveis para o composer ficar utilizavel (viewport
+// real; visibility pode seguir hidden por oclusao e nao bloqueia o envio).
+// restore() (refcount)
 // devolve os bounds do palco via updateViewBounds.
 function prepareBackgroundPane(input = {}) {
   const requested = typeof input === 'string' ? input : (input?.pane ?? input?.paneId ?? '');
@@ -2538,7 +2551,12 @@ function prepareBackgroundPane(input = {}) {
   const boundsBefore = view.getBounds();
   const wasHidden = boundsBefore.width < 100 || boundsBefore.height < 100;
   backgroundPreparedPanes.set(id, (backgroundPreparedPanes.get(id) || 0) + 1);
-  if (wasHidden) view.setBounds({ ...BACKGROUND_PANE_BOUNDS });
+  if (wasHidden) {
+    // Atras dos paineis visiveis (acima do renderer, indice 1): bounds
+    // reais sem cobrir o palco e sem roubar foco.
+    try { mainWindow?.contentView?.addChildView(view, 1); } catch {}
+    view.setBounds(backgroundPaneBounds());
+  }
   let restored = false;
   return {
     ok: true, paneId: id, background: true, wasSuspended, wasHidden,
