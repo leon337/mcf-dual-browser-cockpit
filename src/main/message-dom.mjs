@@ -102,6 +102,11 @@ export function verifyUserTurnDelivery({
   const statusSuffix = /\s+(?:ainda enviando|enviando(?:\.\.\.|…)?|sending(?:\.\.\.|…)?|entrega não confirmada|delivery not confirmed|mensagem não entregue|não entregue|not delivered|falha (?:ao|no) envi\w+|failed to send)(?:\s+mensagem)?$/i;
   let latestClean = latest;
   while (statusSuffix.test(latestClean)) latestClean = latestClean.replace(statusSuffix, '');
+  // Muse web bubble innerText is prefixed with the speaker label
+  // ("Você:\n\n<message>", proven live in the Carlos pane, #614 rodada 2):
+  // UI chrome, not message text; without stripping, the head anchor of a
+  // long message never matches and delivery false-negatives.
+  latestClean = latestClean.replace(/^(?:você|voce|you):\s*/i, '');
   const head = expected.slice(0, 60);
   const tail = expected.length > 60 ? expected.slice(-60) : expected;
   const messageMatchesLastUserTurn = Boolean(expected)
