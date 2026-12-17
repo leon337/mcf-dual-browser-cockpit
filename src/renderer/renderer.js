@@ -33,6 +33,8 @@ let refreshQueued = false;
 let refreshing = false;
 let controlOpen = false;
 let compactChrome = true;
+let visibleBaton = true;
+let batonList = [];
 let gridProportionsByMode = null;
 let framelessWindow = true;
 let windowMaximized = false;
@@ -384,6 +386,23 @@ function chipOrder(orderedStage) {
   return [...agents, ...core, ...rest].filter(id => byId.has(id));
 }
 
+// Bastao visivel (#614): badge no chip do detentor, tooltip com
+// missao/revisor/aprovador. Nao aumenta o chrome (badge dentro do chip).
+function batonsForPane(pane) {
+  if (!visibleBaton) return [];
+  const norm = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const label = String(pane?.label || '')
+    .replace(/^Muse\s*·\s*/i, '').replace(/\s+MCF$/i, '').replace(/\s*·.*$/, '');
+  const candidates = [pane?.id, pane?.profileId, pane?.label, label].map(norm);
+  const profile = norm(pane?.profileId);
+  return batonList.filter((baton) => {
+    const holder = norm(baton?.holder);
+    return holder && (candidates.includes(holder)
+      || profile.endsWith(' ' + holder) || profile === 'muse ' + holder);
+  });
+}
+
 function renderAgentChips(orderedStage) {
   const host = document.getElementById('agentChips');
   if (!host) return;
@@ -395,11 +414,15 @@ function renderAgentChips(orderedStage) {
     const isAgent = agentActivePaneId === id;
     const isAuth = Boolean(pane.requiresAuth || states[id]?.requiresAuth);
     const isSuspended = pane.suspended === true;
+    const heldBatons = batonsForPane(pane);
     const chip = element('button',
-      `agent-chip ${isCore ? 'core' : ''} ${isVisible ? 'visible' : ''} ${isAgent ? 'agent-active' : ''} ${isAuth ? 'auth-required' : ''} ${isSuspended ? 'suspended' : ''}`);
+      `agent-chip ${isCore ? 'core' : ''} ${isVisible ? 'visible' : ''} ${isAgent ? 'agent-active' : ''} ${isAuth ? 'auth-required' : ''} ${isSuspended ? 'suspended' : ''} ${heldBatons.length ? 'baton-holder' : ''}`);
     chip.type = 'button';
     chip.dataset.focusPane = id;
     chip.title = `${pane.label || id} · perfil ${pane.profileId || '?'}`
+      + heldBatons.map(baton => `\n⚑ Bastao ${baton.missionId}: detentor ${baton.holder}`
+        + ` · revisor ${baton.reviewer || '-'} · aprovador ${baton.approver || '-'}`
+        + ` · estado ${baton.state || '-'}`).join('')
       + `${isSuspended ? ' · suspenso (clique para retomar)' : ''}`
       + `${pane.url ? ' · ' + pane.url : ''} · tecla ${index + 1}`;
     const avatar = element('span', `agent-avatar ${providerMeta(pane.provider).badgeClass}`,
@@ -408,6 +431,7 @@ function renderAgentChips(orderedStage) {
     chip.append(avatar, element('span', 'agent-chip-name', shortPaneName(pane)), dot);
     if (isAuth) chip.append(element('span', 'stage-tab-auth', 'LOGIN'));
     if (isSuspended) chip.append(element('span', 'agent-chip-suspended', '⏸'));
+    if (heldBatons.length) chip.append(element('span', 'agent-chip-baton', '⚑'));
     return chip;
   });
   host.replaceChildren(...nodes);
@@ -550,6 +574,8 @@ function renderPaneGrid(panes, stageMeta = null) {
     if ('agentActivePaneId' in stageMeta) agentActivePaneId = stageMeta.agentActivePaneId;
     if (stageMeta.controlOwner) controlOwner = stageMeta.controlOwner;
     if ('compactChrome' in stageMeta) applyCompactChrome(stageMeta.compactChrome);
+    if ('visibleBaton' in stageMeta) visibleBaton = stageMeta.visibleBaton !== false;
+    if (Array.isArray(stageMeta.batons)) batonList = stageMeta.batons;
     if (stageMeta.gridProportions) gridProportionsByMode = stageMeta.gridProportions;
     if (stageMeta.window) applyWindowState(stageMeta.window);
   }
@@ -967,6 +993,7 @@ async function fillSettingsForm() {
   document.getElementById('settingsLayout').value = settings.defaultLayout;
   document.getElementById('settingsCompactChrome').checked = settings.compactChrome !== false;
   document.getElementById('settingsFramelessWindow').checked = settings.framelessWindow !== false;
+  document.getElementById('settingsVisibleBaton').checked = settings.visibleBaton !== false;
   document.getElementById('settingsRefresh').value = String(settings.refreshIntervalMs);
   document.getElementById('settingsEventLimit').value = String(settings.eventLimit);
   document.getElementById('settingsInstance').textContent = metadata.instanceId || '—';
@@ -984,6 +1011,7 @@ function readSettingsForm() {
     defaultLayout: document.getElementById('settingsLayout').value,
     compactChrome: document.getElementById('settingsCompactChrome').checked,
     framelessWindow: document.getElementById('settingsFramelessWindow').checked,
+    visibleBaton: document.getElementById('settingsVisibleBaton').checked,
     lazyRestorePanes: controlMetadata.settings?.lazyRestorePanes !== false,
     refreshIntervalMs: Number(document.getElementById('settingsRefresh').value),
     eventLimit: Number(document.getElementById('settingsEventLimit').value),
@@ -1003,6 +1031,7 @@ async function saveSettingsForm(event) {
   }
   controlMetadata.settings = result.settings;
   applyCompactChrome(result.settings.compactChrome);
+  visibleBaton = result.settings.visibleBaton !== false;
   renderPaneGrid(paneList);
   configureAutoRefresh();
   const layoutRatio = { balanced: 0.5, leandro: 0.65, mestre: 0.35 }[result.settings.defaultLayout] ?? 0.5;

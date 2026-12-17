@@ -879,6 +879,8 @@ body.compact-chrome .agent-chips::-webkit-scrollbar { display: none; }
 .agent-avatar.web { background: #1a2d3d; border-color: #346082; color: #95d5ff; }
 .agent-chip-name { max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-chip-suspended { font-size: 9px; }
+.agent-chip.baton-holder { border-color: #d4a017; box-shadow: 0 0 0 1px rgba(212,160,23,.35); }
+.agent-chip-baton { font-size: 10px; color: #f2c94c; }
 
 body.compact-chrome .appbar { height: 36px; gap: 8px; padding: 0 8px; }
 body.compact-chrome .brand-group { min-width: 0; }
