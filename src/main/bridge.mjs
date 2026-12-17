@@ -1747,16 +1747,33 @@ export class LocalAgentBridge {
               Math.round(Number(body?.width) || 1100)));
             const quality = Math.max(30, Math.min(85,
               Math.round(Number(body?.quality) || 55)));
-            let image = await wc.capturePage();
-            const size = typeof image.getSize === 'function'
-              ? image.getSize() : { width: 0, height: 0 };
-            if (size.width > maxWidth && typeof image.resize === 'function') {
-              image = image.resize({ width: maxWidth, quality: 'good' });
+            let jpeg; let size = { width: 0, height: 0 };
+            let outSize = size;
+            try {
+              let image = await wc.capturePage();
+              size = typeof image.getSize === 'function'
+                ? image.getSize() : size;
+              if (!size.width) throw new Error('capture_empty');
+              if (size.width > maxWidth && typeof image.resize === 'function') {
+                image = image.resize({ width: maxWidth, quality: 'good' });
+              }
+              outSize = typeof image.getSize === 'function'
+                ? image.getSize() : size;
+              jpeg = typeof image.toJPEG === 'function'
+                ? image.toJPEG(quality) : image.toPNG();
+            } catch {
+              // Painel atras do palco/oculto: capturePage falha no
+              // Electron; CDP captura a superficie mesmo assim (#623).
+              const shot = await this.#withDebugger(wc, () =>
+                wc.debugger.sendCommand('Page.captureScreenshot', {
+                  format: 'jpeg', quality, captureBeyondViewport: false,
+                }));
+              jpeg = Buffer.from(shot.data, 'base64');
+              const metrics = await wc.executeJavaScript(
+                '({width: innerWidth, height: innerHeight})', true).catch(() => null);
+              size = metrics?.width ? metrics : size;
+              outSize = size;
             }
-            const outSize = typeof image.getSize === 'function'
-              ? image.getSize() : size;
-            const jpeg = typeof image.toJPEG === 'function'
-              ? image.toJPEG(quality) : image.toPNG();
             return { status: 200, payload: {
               ok: true, pane, format: 'jpeg',
               title: typeof wc.getTitle === 'function' ? wc.getTitle() : null,
