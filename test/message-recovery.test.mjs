@@ -280,3 +280,24 @@ test('HTTP recovery endpoints require instance auth and explicit confirmation', 
     await bridge.stop();
   }
 });
+
+test('delivery verification: short message quoted in another bubble does not confirm', () => {
+  const url = 'https://muse.ai/thread/abc';
+  const baseline = { url, userMessageCount: 1, lastUserSignature: 'a' };
+  const verify = (expectedMessage, lastUserText) => verifyUserTurnDelivery({
+    pane: 'pane-x', baseline,
+    observation: { userMessageCount: 2, lastUserSignature: 'b', lastUserText },
+    expectedMessage, composerCleared: true, url,
+  });
+  // Quoted short text inside a different turn: not delivery.
+  assert.equal(verify('yes',
+    'The previous message said yes, but that is not what I asked.').sent, false);
+  // Exact short bubble confirms, with or without transient status.
+  assert.equal(verify('RECEBIDO', 'RECEBIDO').sent, true);
+  assert.equal(verify('RECEBIDO', 'RECEBIDO Ainda enviando').sent, true);
+  // Long message: rendered middle may differ, head/tail anchored.
+  const long = 'Objetivo: ' + 'x'.repeat(80) + ' fim da mensagem longa.';
+  const rendered = long.slice(0, 60) + ' [markdown] ' + long.slice(-60);
+  assert.equal(verify(long, rendered).sent, true);
+  assert.equal(verify(long, 'citando: ' + rendered).sent, false);
+});

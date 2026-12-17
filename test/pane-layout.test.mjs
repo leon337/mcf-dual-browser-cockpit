@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculatePaneViewLayout, calculateStageViewLayout } from '../src/main/pane-layout.mjs';
+import {
+  calculatePaneViewLayout, calculateStageViewLayout, stageGridShape, windowMinimumSize,
+} from '../src/main/pane-layout.mjs';
 
 test('two panes use the configured 65/35 split and fill the available width', () => {
   const layout = calculatePaneViewLayout({
@@ -134,4 +136,30 @@ test('stage layout keeps pinned side panel fixed and places 1x, 2x, 2x2 panes on
   assert.equal(lMax.boundsById['web-2'].width, 1400);
   assert.equal(lMax.boundsById.chat.width, 0);
   assert.equal(lMax.boundsById['web-1'].width, 0);
+});
+
+test('portrait display transposes wide grades so panes keep usable width', () => {
+  assert.deepEqual(stageGridShape('3x2', 6, true), { columns: 2, rows: 3 });
+  assert.deepEqual(stageGridShape('2x', 2, true), { columns: 1, rows: 2 });
+  assert.deepEqual(stageGridShape('3x3', 9, true), { columns: 3, rows: 3 });
+  assert.deepEqual(stageGridShape('3x2', 6, false), { columns: 3, rows: 2 });
+
+  const layout = calculateStageViewLayout({
+    width: 835, height: 1485, pinnedPaneId: null, stageMode: '3x2',
+    stagePaneIds: ['a', 'b', 'c', 'd', 'e', 'f'],
+  });
+  assert.equal(layout.stageColumns, 2);
+  assert.equal(layout.stageRows, 3);
+  for (const id of ['a', 'b', 'c', 'd', 'e', 'f']) {
+    const b = layout.boundsById[id];
+    assert.ok(b.width > 300, id + ' width ' + b.width);
+    assert.ok(b.x + b.width <= 835, id + ' overflow');
+    assert.ok(b.y + b.height <= 1485, id + ' vertical overflow');
+  }
+});
+
+test('window minimum size never exceeds the display work area', () => {
+  assert.deepEqual(windowMinimumSize({ width: 864, height: 1504 }), { width: 648, height: 620 });
+  assert.deepEqual(windowMinimumSize({ width: 1920, height: 1040 }), { width: 900, height: 620 });
+  assert.deepEqual(windowMinimumSize(null), { width: 900, height: 620 });
 });

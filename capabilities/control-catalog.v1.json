@@ -931,6 +931,13 @@
     },
     {
       "method": "POST",
+      "path": "/v1/capture-inline",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "exact pane only; no auto dispatch"
+    },
+    {
+      "method": "POST",
       "path": "/v1/click",
       "authorization": "ephemeral bearer token + instance header",
       "effect": "mutation",
@@ -984,6 +991,13 @@
       "authorization": "ephemeral bearer token + instance header",
       "effect": "mutation",
       "constraints": "explicit confirmation + 90s stable fingerprint; checkpoint required"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/inline-input",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutate",
+      "constraints": "exact pane only; no auto dispatch"
     },
     {
       "method": "GET",

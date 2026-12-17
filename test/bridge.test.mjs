@@ -659,9 +659,9 @@ test('CR-01: unconfirmed delivery after one submit never resubmits or clicks Sto
   assert.equal(submitGuardCalls, 1);
   assert.equal(submitClicks, 1);
   assert.equal(stopClicks, 0);
-  // Verification window is 55 attempts for every provider since the Muse
+  // Verification window is 100 attempts for every provider since the Muse
   // web pane fix (slow render/navigation); it only observes, never resends.
-  assert.equal(verificationCalls, 55);
+  assert.equal(verificationCalls, 100);
 });
 
 test('CR-14: Stop appearing after insert blocks submit without clicking it', async () => {
@@ -1423,4 +1423,52 @@ test('multi-chat bridge discovers dynamic panes and validates generic chat targe
 
   const unknown = await fetch(base + '/v1/state?pane=pane-unknown', { headers });
   assert.equal(unknown.status, 400);
+});
+
+test('capture-inline returns exact pane JPEG in memory and inline-input targets that pane', async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mcf-bridge-inline-'));
+  const inputs = [];
+  const jpeg = Buffer.from([0xff, 0xd8, 1, 2, 3, 0xff, 0xd9]);
+  const wc = {
+    isDestroyed: () => false,
+    getURL: () => 'https://muse.ai/',
+    getTitle: () => 'Muse',
+    isLoading: () => false,
+    navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+    capturePage: async () => ({
+      getSize: () => ({ width: 1600, height: 900 }),
+      resize: () => ({
+        getSize: () => ({ width: 1100, height: 619 }),
+        toJPEG: () => jpeg,
+      }),
+      toJPEG: () => jpeg,
+    }),
+    sendInputEvent: event => inputs.push(event),
+    insertText: async text => inputs.push({ type: 'insertText', text }),
+  };
+  const bridge = new LocalAgentBridge({
+    getWorkspaceWebContents: () => null,
+    getPaneWebContents: pane => pane === 'pane-sofia' ? wc : null,
+    listPanes: () => [{ id: 'pane-sofia', label: 'Muse · Resgate', profileId: 'muse-leonardo-paulo' }],
+    captureDir: dir,
+    instanceId: 'inline-test',
+  });
+  await bridge.start(0);
+  t.after(async () => { await bridge.stop(); rmSync(dir, { recursive: true, force: true }); });
+  const request = (route, body) => fetch(`http://127.0.0.1:${bridge.port}` + route, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${bridge.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const capture = await (await request('/v1/capture-inline', { pane: 'pane-sofia' })).json();
+  assert.equal(capture.ok, true);
+  assert.equal(capture.pane, 'pane-sofia');
+  assert.equal(capture.width, 1100);
+  assert.deepEqual(Buffer.from(capture.data, 'base64'), jpeg);
+  assert.equal(capture.path, undefined);
+  const click = await (await request('/v1/inline-input', { pane: 'pane-sofia', kind: 'click', x: 10, y: 20 })).json();
+  assert.equal(click.ok, true);
+  assert.deepEqual(inputs.map(e => e.type), ['mouseMove', 'mouseDown', 'mouseUp']);
+  const badKey = await request('/v1/inline-input', { pane: 'pane-sofia', kind: 'key', key: 'F12' });
+  assert.equal(badKey.status, 400);
 });

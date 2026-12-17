@@ -18,6 +18,7 @@ import { PaneRegistry, MAX_PANES_PER_INSTANCE, SUPPORTED_PROVIDERS, SHARED_WORKS
 import {
   normalizeStageMode, stageSlotCapacity, chromeLayoutFor,
   STAGE_MODES, normalizeStageGridProportions, defaultStageGridProportions,
+  windowMinimumSize,
 } from './pane-layout.mjs';
 import {
   clampZoomFactor, nextZoomFactor, zoomActionForKey, normalizePaneZoomByProfile,
@@ -88,6 +89,7 @@ let paneZoomByProfile = {};
 let appliedFramelessWindow = true;
 let pinnedPaneId = 'chat';
 let maximizedPaneId = null;
+let manualMaximizedBounds = null;
 let stagePaneOrder = [];
 let agentActivePaneId = null;
 let controlOwner = 'agent';
@@ -1947,7 +1949,8 @@ function syncStageOrder() {
 function windowState() {
   return {
     frameless: appliedFramelessWindow,
-    maximized: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized()),
+    maximized: Boolean(mainWindow && !mainWindow.isDestroyed()
+      && (mainWindow.isMaximized() || manualMaximizedBounds)),
     resizable: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isResizable()),
   };
 }
@@ -2174,10 +2177,16 @@ function createViews() {
 function createWindow() {
   const savedBounds = restoredWindowBounds();
   appliedFramelessWindow = controlSettings.framelessWindow !== false;
+  const initialWorkArea = screen.getDisplayMatching(
+    savedBounds ?? screen.getPrimaryDisplay().workArea).workArea;
+  const initialMinimum = windowMinimumSize(initialWorkArea);
   mainWindow = new BrowserWindow({
-    ...(savedBounds ?? { width: 1500, height: 920 }),
-    minWidth: 900,
-    minHeight: 620,
+    ...(savedBounds ?? {
+      width: Math.min(1500, initialWorkArea.width),
+      height: Math.min(920, initialWorkArea.height),
+    }),
+    minWidth: initialMinimum.width,
+    minHeight: initialMinimum.height,
     // Frameless (etapa 2): no system title bar; the thin top bar carries
     // drag region + minimize/maximize/close. Edge resize stays native.
     frame: !appliedFramelessWindow,
@@ -2329,6 +2338,21 @@ function createWindow() {
       emitBridgeEvent({ level: 'error', message: 'Agent Bridge não iniciou: ' + error.message });
     });
 
+  // Rotating the monitor changes the work area under a running window:
+  // re-clamp the minimum size so maximize can fit the portrait area,
+  // then relayout the panes for the new orientation.
+  const syncWindowMinimumSize = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      const area = screen.getDisplayMatching(mainWindow.getBounds()).workArea;
+      const minimum = windowMinimumSize(area);
+      mainWindow.setMinimumSize(minimum.width, minimum.height);
+    } catch { /* display vanished mid-change; next event retries */ }
+  };
+  screen.on('display-metrics-changed', () => {
+    syncWindowMinimumSize();
+    updateViewBounds();
+  });
   mainWindow.on('resize', () => { updateViewBounds(); scheduleRuntimeStatePersist(); });
   mainWindow.on('move', () => scheduleRuntimeStatePersist());
   mainWindow.on('maximize', () => { updateViewBounds(); scheduleRuntimeStatePersist(); pushWindowState(); });
@@ -2469,6 +2493,10 @@ function focusStagePane(input = {}) {
   const requested = typeof input === 'string' ? input : (input?.pane ?? input?.paneId ?? '');
   const id = paneRegistry.resolveId(requested);
   if (!id) return { ok: false, error: 'pane_not_found' };
+  if (input?.background) {
+    if (paneRegistry.isSuspended(id)) resumePaneView(id);
+    return { ok: true, paneId: id, background: true };
+  }
   if (input?.stageMode) {
     stageMode = normalizeStageMode(input.stageMode);
     maximizedPaneId = null;
@@ -2863,8 +2891,38 @@ handleTrusted('window:minimize', () => {
 });
 handleTrusted('window:maximize-toggle', () => {
   if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
-  if (mainWindow.isMaximized()) mainWindow.unmaximize();
-  else mainWindow.maximize();
+  if (mainWindow.isMaximized()) {
+    manualMaximizedBounds = null;
+    mainWindow.unmaximize();
+  } else if (manualMaximizedBounds) {
+    const restore = manualMaximizedBounds;
+    manualMaximizedBounds = null;
+    mainWindow.setBounds(restore);
+    updateViewBounds();
+  } else {
+    let area = null;
+    try {
+      area = screen.getDisplayMatching(mainWindow.getBounds()).workArea;
+      const minimum = windowMinimumSize(area);
+      mainWindow.setMinimumSize(minimum.width, minimum.height);
+    } catch { /* keep current minimum */ }
+    const before = mainWindow.getBounds();
+    mainWindow.maximize();
+    // Some Linux window managers ignore maximize() for this window
+    // (observed on GNOME with a portrait display): fall back to filling
+    // the work area manually so the panes relayout to the full screen.
+    setTimeout(() => {
+      if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMaximized()) return;
+      const now = mainWindow.getBounds();
+      const filled = area && now.width >= area.width - 4 && now.height >= area.height - 4;
+      if (!filled && area) {
+        manualMaximizedBounds = before;
+        mainWindow.setBounds(area);
+        updateViewBounds();
+        pushWindowState();
+      }
+    }, 350);
+  }
   pushWindowState();
   return { ok: true, ...windowState() };
 });

@@ -320,7 +320,7 @@ export class LocalAgentBridge {
   // mission/message mutation: on 2026-12-13 a hung POST held the queue
   // (depth 13) and every focus/send from the Vision Lab timed out as
   // "bridge unavailable" while reads kept working.
-  static FAST_MUTATION_PATHS = new Set(['/v1/panes/focus']);
+  static FAST_MUTATION_PATHS = new Set(['/v1/panes/focus', '/v1/capture-inline']); // capture-inline e leitura: nao espera a fila de mutacoes
 
   #acquireMutation(req, res, path) {
     if (LocalAgentBridge.FAST_MUTATION_PATHS.has(path)) {
@@ -495,6 +495,20 @@ export class LocalAgentBridge {
     return { pending: true, confirmed: false };
   }
 
+  // Reconcilia sozinho em segundo plano: painel nao fica travado
+  // esperando humano quando a mensagem chegou atrasada no DOM.
+  #scheduleAutoReconcile(pane, wc, tries = 0) {
+    if (tries >= 30 || !this.uncertainMessageSends.has(pane)) return;
+    const timer = setTimeout(async () => {
+      try {
+        const state = await this.#reconcilePendingMessage(pane, wc);
+        if (state.pending) this.#scheduleAutoReconcile(pane, wc, tries + 1);
+        else this.onEvent({ level: 'ok', message: 'Bridge reconciliou envio pendente de ' + pane + '.' });
+      } catch { this.#scheduleAutoReconcile(pane, wc, tries + 1); }
+    }, 10000);
+    timer.unref?.();
+  }
+
   async getMessageRecoveryStatus(target) {
     const { pane, wc } = this.#paneWebContents(target);
     if (!pane || !wc) return { ok: false, error: 'message_target_unavailable' };
@@ -627,10 +641,10 @@ export class LocalAgentBridge {
       }
     }
 
-    // Traz o painel ao palco e foca o webContents antes de digitar/enviar:
-    // painel oculto sem foco deixa a mensagem presa em "enviando".
-    try { await this.focusPane?.({ pane, fromAgent: true }); } catch {}
-    try { wc.focus?.(); } catch {}
+    // Envio em segundo plano (CLI/MCP): NAO traz o painel ao palco nem
+    // rouba o foco da GUI do Leandro. backgroundThrottling ja e false;
+    // so retoma painel suspenso, sem reordenar o palco.
+    try { await this.focusPane?.({ pane, fromAgent: true, background: true }); } catch {}
     const pageLoaded = await this.#waitForPanePageLoaded(wc);
     if (!pageLoaded?.ok) {
       return { ok: false, pane, error: pageLoaded?.error ?? 'pane_page_load_timeout' };
@@ -825,7 +839,7 @@ export class LocalAgentBridge {
     let verification = null;
     // Web panes (Muse) navigate/render the new turn slower than the old
     // 20x150ms window; success breaks out early, so wait as long as Gemini.
-    for (let attempt = 0; attempt < 55; attempt += 1) {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
       await new Promise(resolve => setTimeout(resolve, 150));
       verification = await wc.executeJavaScript(`(() => {
         const baselineUrl = ${JSON.stringify(baselineUrl)};
@@ -887,6 +901,7 @@ export class LocalAgentBridge {
       this.uncertainMessageSends.set(pane, {
         message, baseline: prepared.baseline, observedAt: Date.now(),
       });
+      this.#scheduleAutoReconcile(pane, wc);
       const cleanup = await this.#cleanupComposerDraft(wc);
       return {
         ok: false,
@@ -1488,6 +1503,7 @@ export class LocalAgentBridge {
         '/v1/click',
         '/v1/type',
         '/v1/pointer',
+        '/v1/inline-input',
         '/v1/upload-file',
         '/v1/generation/recover',
         '/v1/message-recovery/acknowledge',
@@ -1871,6 +1887,62 @@ export class LocalAgentBridge {
         });
         this.onEvent({ level: 'ok', message: `Bridge anexou arquivo aprovado: ${path.basename(file)}` });
         return json(res, 200, { ok: true, pane, filename: path.basename(file) });
+      }
+
+
+      if (req.method === 'POST' && requestUrl.pathname === '/v1/capture-inline') {
+        // Visao inline: JPEG exato deste pane, so em memoria (base64 na
+        // resposta local autenticada), sem gravar em disco. Reduz para
+        // no maximo 1100 px de largura para aliviar CPU/RAM/rede local.
+        let image = await wc.capturePage();
+        const size = typeof image.getSize === 'function'
+          ? image.getSize() : { width: 0, height: 0 };
+        if (size.width > 1100 && typeof image.resize === 'function') {
+          image = image.resize({ width: 1100, quality: 'good' });
+        }
+        const outSize = typeof image.getSize === 'function'
+          ? image.getSize() : size;
+        const jpeg = typeof image.toJPEG === 'function'
+          ? image.toJPEG(55) : image.toPNG();
+        return json(res, 200, {
+          ok: true, pane, format: 'jpeg',
+          title: typeof wc.getTitle === 'function' ? wc.getTitle() : null,
+          url: typeof wc.getURL === 'function' ? wc.getURL() : null,
+          width: outSize.width || null, height: outSize.height || null,
+          bytes: jpeg.length, data: jpeg.toString('base64'),
+        });
+      }
+
+      if (req.method === 'POST' && requestUrl.pathname === '/v1/inline-input') {
+        // Input do usuario no visor inline, exato neste webContents.
+        const kind = String(body.kind || '');
+        const x = Math.max(0, Math.round(Number(body.x) || 0));
+        const y = Math.max(0, Math.round(Number(body.y) || 0));
+        if (kind === 'click') {
+          wc.sendInputEvent({ type: 'mouseMove', x, y });
+          wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+          wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+        } else if (kind === 'scroll') {
+          const deltaY = Math.max(-2400, Math.min(2400, Number(body.deltaY) || 0));
+          wc.sendInputEvent({ type: 'mouseWheel', x, y, deltaX: 0, deltaY });
+        } else if (kind === 'text') {
+          const text = String(body.text || '').slice(0, 500);
+          if (!text) return json(res, 400, { ok: false, error: 'empty_text' });
+          await wc.insertText(text);
+        } else if (kind === 'key') {
+          const allowed = new Set(['Enter', 'Escape', 'Tab', 'Backspace',
+            'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+            'Home', 'End', 'PageUp', 'PageDown']);
+          const keyCode = String(body.key || '');
+          if (!allowed.has(keyCode)) {
+            return json(res, 400, { ok: false, error: 'unsupported_key' });
+          }
+          wc.sendInputEvent({ type: 'keyDown', keyCode });
+          wc.sendInputEvent({ type: 'keyUp', keyCode });
+        } else {
+          return json(res, 400, { ok: false, error: 'unsupported_kind' });
+        }
+        return json(res, 200, { ok: true, pane, kind });
       }
 
       if (req.method === 'POST' && requestUrl.pathname === '/v1/capture') {
