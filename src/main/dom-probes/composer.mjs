@@ -220,3 +220,140 @@ export function buildPostSendCheckProbe(expectedMessage) {
     };
   })()`;
 }
+
+/**
+ * Sonda de wake-before-send (#614): estado observavel do composer antes
+ * de preencher/enviar, para acordar chat ocioso sem palco/foco de GUI.
+ * Modos: 'reset' instala (ou reinicia) o observador de mutacoes que
+ * detecta a atividade de acordar pos-clique; 'poll' apenas le; 'cleanup'
+ * desconecta o observador. Nao devolve texto da conversa: priorSending
+ * e so um booleano derivado do sufixo de status da ultima bolha do
+ * usuario ("ainda enviando"/"enviando..."), nunca o conteudo.
+ */
+export function buildWakeBeforeSendProbe(mode = 'poll') {
+  const safeMode = ['reset', 'poll', 'cleanup'].includes(mode) ? mode : 'poll';
+  return `(() => {
+    const MCF_WAKE_BEFORE_SEND = true;
+    const mode = ${JSON.stringify(safeMode)};
+    const isStopControl = ${isGenerationStopControl.toString()};
+    if (mode === 'cleanup') {
+      try { window.__mcfWakeObserver?.observer?.disconnect(); } catch {}
+      try { delete window.__mcfWakeObserver; } catch {}
+      return { ok: true, cleaned: true };
+    }
+    if (mode === 'reset') {
+      try { window.__mcfWakeObserver?.observer?.disconnect(); } catch {}
+      const state = { mutations: 0, lastMutationAt: Date.now(), observer: null };
+      try {
+        state.observer = new MutationObserver(records => {
+          state.mutations += records.length;
+          state.lastMutationAt = Date.now();
+        });
+        state.observer.observe(document.documentElement, {
+          childList: true, subtree: true, characterData: true,
+        });
+      } catch { state.observer = null; }
+      window.__mcfWakeObserver = state;
+    }
+    const visible = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width > 20 && r.height > 10
+        && s.display !== 'none'
+        && s.visibility !== 'hidden';
+    };
+    const composer = [
+      document.querySelector('#prompt-textarea'),
+      document.querySelector('textarea'),
+      ...document.querySelectorAll('[contenteditable="true"]'),
+    ].filter(Boolean).find(visible) || null;
+    const composerEditable = Boolean(composer)
+      && composer.getAttribute('aria-disabled') !== 'true'
+      && composer.getAttribute('contenteditable') !== 'false'
+      && composer.disabled !== true
+      && composer.readOnly !== true
+      && (composer.isContentEditable || 'value' in composer);
+    const active = document.activeElement || null;
+    const composerFocused = Boolean(composer && active
+      && (active === composer || composer.contains(active)));
+    const rect = composer ? composer.getBoundingClientRect() : null;
+    const stopControl = [...document.querySelectorAll('button')].find(button =>
+      visible(button) && isStopControl({
+        ariaLabel: button.getAttribute('aria-label'),
+        testId: button.getAttribute('data-testid'),
+        title: button.title,
+        text: button.innerText,
+      })
+    ) || null;
+    const bubbles = [
+      ...document.querySelectorAll('[data-user-message-bubble]'),
+      ...document.querySelectorAll('[data-message-author-role="user"]'),
+      ...document.querySelectorAll('.bg-chat-user-bubble'),
+      ...document.querySelectorAll('user-query-content'),
+    ];
+    const lastBubble = bubbles.at(-1) || null;
+    const lastBubbleText = String(
+      lastBubble?.innerText || lastBubble?.textContent || ''
+    ).replace(/\\s+/g, ' ').trim();
+    const priorSending = /(?:ainda enviando|enviando(?:\\.\\.\\.|…)|sending(?:\\.\\.\\.|…))\\s*(?:mensagem)?$/i
+      .test(lastBubbleText);
+    const wakeState = window.__mcfWakeObserver || null;
+    return {
+      ok: true,
+      composerPresent: Boolean(composer),
+      composerEditable,
+      composerFocused,
+      documentHasFocus: typeof document.hasFocus === 'function'
+        ? document.hasFocus() : null,
+      visibility: document.visibilityState || null,
+      readyState: document.readyState || null,
+      generationActive: Boolean(stopControl),
+      priorSending,
+      composerRect: rect ? {
+        x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+        centerX: rect.x + rect.width / 2,
+        centerY: rect.y + rect.height / 2,
+      } : null,
+      viewport: { width: window.innerWidth || 0, height: window.innerHeight || 0 },
+      mutations: wakeState ? wakeState.mutations : null,
+      msSinceLastMutation: wakeState
+        ? Math.max(0, Date.now() - wakeState.lastMutationAt) : null,
+    };
+  })()`;
+}
+
+/**
+ * Fallback de clique de wake quando webContents.sendInputEvent nao esta
+ * disponivel: foco + eventos de mouse DOM no composer. E mais fraco que
+ * o clique sintetico real (nao acorda todo provedor), por isso o bridge
+ * marca clickMethod='dom' e o resultado como degradado.
+ */
+export function buildWakeDomClickProbe() {
+  return `(() => {
+    const MCF_WAKE_DOM_CLICK = true;
+    const visible = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width > 20 && r.height > 10
+        && s.display !== 'none'
+        && s.visibility !== 'hidden';
+    };
+    const composer = [
+      document.querySelector('#prompt-textarea'),
+      document.querySelector('textarea'),
+      ...document.querySelectorAll('[contenteditable="true"]'),
+    ].filter(Boolean).find(visible) || null;
+    if (!composer) return { ok: false, error: 'chat_composer_not_found' };
+    try { composer.focus(); } catch {}
+    for (const type of ['mousedown', 'mouseup', 'click']) {
+      try {
+        composer.dispatchEvent(new MouseEvent(type, {
+          bubbles: true, cancelable: true, view: window,
+        }));
+      } catch {}
+    }
+    return { ok: true, method: 'dom' };
+  })()`;
+}
