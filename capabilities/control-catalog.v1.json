@@ -1140,6 +1140,13 @@
     },
     {
       "method": "POST",
+      "path": "/v1/panes/suspend",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; closes non-core pane"
+    },
+    {
+      "method": "POST",
       "path": "/v1/panes/focus",
       "authorization": "ephemeral bearer token + instance header",
       "effect": "mutation",

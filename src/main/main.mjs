@@ -2248,6 +2248,7 @@ function createWindow() {
     closePane: closeAdditionalPane,
     focusPane: focusStagePane,
     prepareBackgroundPane,
+    suspendPane,
     getStageState,
     inspectPaneAuth,
     onAgentPaneActivity: notifyAgentPaneActivity,
