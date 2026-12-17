@@ -93,11 +93,20 @@ export function verifyUserTurnDelivery({
   // messages anchor head at the start and tail at the end of the latest
   // bubble, so a quote inside a different turn cannot pass while
   // markdown rendering differences in the middle still can.
-  const latestClean = latest.replace(/\s+(ainda enviando|enviando\.\.\.|sending\.\.\.)$/i, '');
+  // Status transient appended by Muse web to the user bubble
+  // ("Ainda enviando", "Entrega não confirmada Mensagem", ...). It is UI
+  // chrome, not message text: strip it (repeatedly) before matching, or
+  // a delivered long message false-negatives on the tail anchor and the
+  // pane locks in reconciliation. Exact match is checked first below, so
+  // a message that itself ends with these words still confirms.
+  const statusSuffix = /\s+(?:ainda enviando|enviando(?:\.\.\.|…)?|sending(?:\.\.\.|…)?|entrega não confirmada|delivery not confirmed|mensagem não entregue|não entregue|not delivered|falha (?:ao|no) envi\w+|failed to send)(?:\s+mensagem)?$/i;
+  let latestClean = latest;
+  while (statusSuffix.test(latestClean)) latestClean = latestClean.replace(statusSuffix, '');
   const head = expected.slice(0, 60);
   const tail = expected.length > 60 ? expected.slice(-60) : expected;
   const messageMatchesLastUserTurn = Boolean(expected)
-    && (latestClean === expected
+    && (latest === expected
+      || latestClean === expected
       || (gemini && latestClean.endsWith(' ' + expected))
       || (expected.length > 60
         && latestClean.startsWith(head) && latestClean.endsWith(tail)));

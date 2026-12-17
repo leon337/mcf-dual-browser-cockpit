@@ -65,6 +65,10 @@ const WORKSPACE_URL = 'https://gemini.google.com/app';
 const WEB_DEFAULT_URL = 'https://www.google.com/';
 const paneRegistry = new PaneRegistry({ instanceId: instance.id, maxPanes: MAX_PANES_PER_INSTANCE });
 const paneViews = new Map();
+// Paineis preparados para envio/leitura em background (#614): id -> refs.
+// Bounds reais fora da tela, sem palco/foco; restore devolve o palco.
+const backgroundPreparedPanes = new Map();
+const BACKGROUND_PANE_BOUNDS = { x: -10000, y: 0, width: 1280, height: 900 };
 
 let mainWindow = null;
 let windowTeardown = Promise.resolve();
@@ -2121,6 +2125,9 @@ function updateViewBounds() {
 
   if (result.status === 'unavailable') return;
   lastPaneLayoutDeferral = null;
+  // Layout nao pode desfazer a preparacao background em curso (#614):
+  // painel preparado fora do palco mantem bounds reais fora da tela.
+  reapplyBackgroundPaneBounds();
   if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
 
   mainWindow.webContents.send('browser:state', {
@@ -2229,6 +2236,7 @@ function createWindow() {
     openPane: createAdditionalPane,
     closePane: closeAdditionalPane,
     focusPane: focusStagePane,
+    prepareBackgroundPane,
     getStageState,
     inspectPaneAuth,
     onAgentPaneActivity: notifyAgentPaneActivity,
@@ -2501,13 +2509,60 @@ function createAdditionalPane(input = {}) {
   }
 }
 
+function reapplyBackgroundPaneBounds() {
+  for (const id of backgroundPreparedPanes.keys()) {
+    const view = paneViews.get(id);
+    if (!view || view.webContents.isDestroyed()) continue;
+    const bounds = view.getBounds();
+    if (bounds.width < 100 || bounds.height < 100) {
+      view.setBounds({ ...BACKGROUND_PANE_BOUNDS });
+    }
+  }
+}
+
+// Prepara painel para envio/leitura sem palco nem foco (#614 bugs 1-2):
+// retoma suspenso (sessao/login da particao persistem) e, se fora do
+// palco (bounds 0, visibility hidden), da bounds reais fora da tela para
+// a pagina ficar visible e o composer utilizavel. restore() (refcount)
+// devolve os bounds do palco via updateViewBounds.
+function prepareBackgroundPane(input = {}) {
+  const requested = typeof input === 'string' ? input : (input?.pane ?? input?.paneId ?? '');
+  const id = paneRegistry.resolveId(requested);
+  if (!id) return { ok: false, error: 'pane_not_found' };
+  const wasSuspended = paneRegistry.isSuspended(id);
+  if (wasSuspended) resumePaneView(id);
+  const view = paneViews.get(id);
+  if (!view || view.webContents.isDestroyed()) {
+    return { ok: false, error: 'pane_view_unavailable', paneId: id, wasSuspended };
+  }
+  const boundsBefore = view.getBounds();
+  const wasHidden = boundsBefore.width < 100 || boundsBefore.height < 100;
+  backgroundPreparedPanes.set(id, (backgroundPreparedPanes.get(id) || 0) + 1);
+  if (wasHidden) view.setBounds({ ...BACKGROUND_PANE_BOUNDS });
+  let restored = false;
+  return {
+    ok: true, paneId: id, background: true, wasSuspended, wasHidden,
+    bounds: view.getBounds(),
+    restore() {
+      if (restored) return;
+      restored = true;
+      const refs = (backgroundPreparedPanes.get(id) || 1) - 1;
+      if (refs > 0) { backgroundPreparedPanes.set(id, refs); return; }
+      backgroundPreparedPanes.delete(id);
+      updateViewBounds();
+    },
+  };
+}
+
 function focusStagePane(input = {}) {
   const requested = typeof input === 'string' ? input : (input?.pane ?? input?.paneId ?? '');
   const id = paneRegistry.resolveId(requested);
   if (!id) return { ok: false, error: 'pane_not_found' };
   if (input?.background) {
-    if (paneRegistry.isSuspended(id)) resumePaneView(id);
-    return { ok: true, paneId: id, background: true };
+    const prepared = prepareBackgroundPane({ pane: id });
+    return { ok: prepared.ok, paneId: id, background: true,
+      wasSuspended: prepared.wasSuspended === true,
+      wasHidden: prepared.wasHidden === true };
   }
   if (input?.stageMode) {
     stageMode = normalizeStageMode(input.stageMode);

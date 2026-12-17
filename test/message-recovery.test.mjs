@@ -301,3 +301,124 @@ test('delivery verification: short message quoted in another bubble does not con
   assert.equal(verify(long, rendered).sent, true);
   assert.equal(verify(long, 'citando: ' + rendered).sent, false);
 });
+
+test('#614 bug 3: bubble status suffix never blocks delivery confirmation', () => {
+  const url = 'https://muse.ai/thread/abc';
+  const baseline = { url, userMessageCount: 1, lastUserSignature: 'a' };
+  const verify = (expectedMessage, lastUserText) => verifyUserTurnDelivery({
+    pane: 'pane-x', baseline,
+    observation: { userMessageCount: 2, lastUserSignature: 'b', lastUserText },
+    expectedMessage, composerCleared: true, url,
+  });
+  const long = '[Atlas \u00b7 MCF Multichat] Objetivo: prova da matriz #614. '
+    + 'Instrucoes Afirmativas: responda somente OK-614-CARLOS. '
+    + 'Instrucoes Negativas: nenhuma outra acao; nao reenvie.';
+  // Exact statuses observed live in the Carlos pane (#614 matrix).
+  assert.equal(verify(long, long + ' Ainda enviando').sent, true);
+  assert.equal(verify(long, long + ' Entrega não confirmada Mensagem').sent, true);
+  assert.equal(verify('RECEBIDO', 'RECEBIDO Entrega não confirmada Mensagem').sent, true);
+  // A different turn merely ending with a status does not confirm.
+  assert.equal(verify(long, 'outra mensagem qualquer Entrega não confirmada Mensagem').sent, false);
+  // Message that itself ends with the status words still confirms exact.
+  assert.equal(verify('status: ainda enviando', 'status: ainda enviando').sent, true);
+});
+
+function fakeSendWc(state) {
+  return {
+    isDestroyed: () => false,
+    isLoading: () => false,
+    getURL: () => 'https://muse.ai/thread/abc',
+    getTitle: () => 'Muse',
+    insertText: async () => { state.inserts += 1; },
+    executeJavaScript: async script => {
+      if (script.includes('visibilityState')) {
+        return { readyState: 'complete',
+          visibility: state.visible ? 'visible' : 'hidden' };
+      }
+      if (script.includes('MCF_MESSAGE_COMPOSER_READINESS')) {
+        return { ok: true, composerPresent: true, composerEditable: true,
+          generationActive: false, stopControl: null };
+      }
+      if (script.includes('const enforceChatMode')) {
+        return { ok: true, baseline: { url: 'https://muse.ai/thread/abc',
+          userMessageCount: 1, lastUserMessageId: null,
+          lastUserSignature: 'a', lastAssistantMessageId: null } };
+      }
+      if (script.includes('MCF_MESSAGE_INSERT_VERIFICATION')) {
+        return { ok: true, composerPresent: true, actualLength: 10, expectedLength: 10 };
+      }
+      if (script.includes('chat_send_control_not_found')) {
+        state.submits += 1;
+        return { ok: true, method: 'button' };
+      }
+      if (script.includes('automationResidual')) {
+        return { ok: true, composerEmpty: true, composerTextLength: 0,
+          automationResidual: false };
+      }
+      if (script.includes('conversationAdvanced')) {
+        return { ok: true, composerCleared: true, conversationAdvanced: true,
+          messageMatchesLastUserTurn: true, conversationBindingPreserved: true,
+          sent: true, url: 'https://muse.ai/thread/abc',
+          userMessageCount: 2, lastUserMessageId: null,
+          lastAssistantMessageId: null, baselineLastAssistantMessageId: null };
+      }
+      return { ok: true };
+    },
+  };
+}
+
+test('#614 bug 1: suspended pane is resumed in background before wc lookup and sends', async () => {
+  const state = { visible: false, inserts: 0, submits: 0, live: false,
+    prepared: 0, restored: 0, focusCalls: 0 };
+  const wc = fakeSendWc(state);
+  const bridge = new LocalAgentBridge({
+    getWorkspaceWebContents: () => null,
+    // Suspended: no webContents until background prepare resumes it.
+    getPaneWebContents: () => state.live ? wc : null,
+    listPanes: () => [{ id: 'pane-carlos', profileId: 'carlos-mcf', suspended: true }],
+    focusPane: async () => { state.focusCalls += 1; },
+    prepareBackgroundPane: async ({ pane, background }) => {
+      assert.equal(pane, 'pane-carlos');
+      assert.equal(background, true);
+      state.prepared += 1; state.live = true; state.visible = true;
+      return { ok: true, wasSuspended: true, wasHidden: true,
+        restore: () => { state.restored += 1; } };
+    },
+    captureDir: '/tmp', instanceId: 'test-614-suspended',
+    messageComposerReadyTimeoutMs: 1000, messageComposerReadyPollMs: 1,
+  });
+  const result = await bridge.sendMessage('pane-carlos', 'prova suspenso #614');
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.deliveryConfirmed, true);
+  assert.equal(result.backgroundPrepared.wasSuspended, true);
+  assert.equal(state.prepared, 1);
+  assert.equal(state.restored, 1);
+  assert.equal(state.focusCalls, 0, 'background send never steals GUI focus/stage');
+  assert.equal(state.submits, 1);
+});
+
+test('#614 bug 2: hidden off-stage pane gets real bounds in background and sends', async () => {
+  const state = { visible: false, inserts: 0, submits: 0, live: true,
+    prepared: 0, restored: 0, focusCalls: 0 };
+  const wc = fakeSendWc(state);
+  const bridge = new LocalAgentBridge({
+    getWorkspaceWebContents: () => null,
+    getPaneWebContents: () => wc,
+    listPanes: () => [{ id: 'pane-sofia', profileId: 'muse-leonardo-paulo', suspended: false }],
+    focusPane: async () => { state.focusCalls += 1; },
+    prepareBackgroundPane: async () => {
+      state.prepared += 1; state.visible = true;
+      return { ok: true, wasSuspended: false, wasHidden: true,
+        restore: () => { state.restored += 1; state.visible = false; } };
+    },
+    captureDir: '/tmp', instanceId: 'test-614-hidden',
+    messageComposerReadyTimeoutMs: 1000, messageComposerReadyPollMs: 1,
+  });
+  const result = await bridge.sendMessage('pane-sofia', 'prova oculto #614');
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.deliveryConfirmed, true);
+  assert.equal(result.backgroundPrepared.wasHidden, true);
+  assert.equal(state.restored, 1, 'stage bounds restored after send');
+  assert.equal(state.focusCalls, 0);
+  assert.equal(state.submits, 1);
+});
