@@ -1472,3 +1472,57 @@ test('capture-inline returns exact pane JPEG in memory and inline-input targets 
   const badKey = await request('/v1/inline-input', { pane: 'pane-sofia', kind: 'key', key: 'F12' });
   assert.equal(badKey.status, 400);
 });
+
+test('capture-inline/inline-input acordam painel suspenso e panes/suspend delega (#623)', async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mcf-bridge-live-'));
+  let awake = false; let restored = 0; const suspended = [];
+  const jpeg = Buffer.from([0xff, 0xd8, 9, 0xff, 0xd9]);
+  const wc = {
+    isDestroyed: () => false,
+    getURL: () => 'https://muse.ai/',
+    getTitle: () => 'Muse',
+    isLoading: () => false,
+    navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+    capturePage: async () => ({
+      getSize: () => ({ width: 1280, height: 900 }),
+      resize: () => ({ getSize: () => ({ width: 800, height: 563 }), toJPEG: () => jpeg }),
+      toJPEG: () => jpeg,
+    }),
+    sendInputEvent: () => {},
+    insertText: async () => {},
+  };
+  const bridge = new LocalAgentBridge({
+    getWorkspaceWebContents: () => null,
+    getPaneWebContents: pane => (pane === 'pane-emily' && awake) ? wc : null,
+    listPanes: () => [{ id: 'pane-emily', label: 'Muse · Emily', profileId: 'muse-emily', suspended: !awake }],
+    prepareBackgroundPane: ({ pane }) => {
+      awake = true;
+      return { ok: true, paneId: pane, wasSuspended: true, restore: () => { restored++; } };
+    },
+    suspendPane: async pane => { suspended.push(pane); awake = false;
+      return { ok: true, paneId: pane, suspended: true }; },
+    captureDir: dir,
+    instanceId: 'live-test',
+  });
+  await bridge.start(0);
+  t.after(async () => { await bridge.stop(); rmSync(dir, { recursive: true, force: true }); });
+  const request = (route, body) => fetch(`http://127.0.0.1:${bridge.port}` + route, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${bridge.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const capture = await (await request('/v1/capture-inline',
+    { pane: 'pane-emily', width: 800, quality: 50 })).json();
+  assert.equal(capture.ok, true);
+  assert.equal(capture.wasSuspended, true);
+  assert.deepEqual(capture.viewport, { width: 1280, height: 900 });
+  assert.equal(capture.width, 800);
+  const input = await (await request('/v1/inline-input',
+    { pane: 'pane-emily', kind: 'text', text: 'oi' })).json();
+  assert.equal(input.ok, true);
+  assert.ok(restored >= 2);
+  const suspend = await (await request('/v1/panes/suspend', { pane: 'pane-emily' })).json();
+  assert.equal(suspend.ok, true);
+  assert.deepEqual(suspended, ['pane-emily']);
+});
+

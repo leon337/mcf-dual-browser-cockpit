@@ -57,3 +57,96 @@ test('lista agentes, lê conversa e envia como Leandro pelo celular', async () =
     assert.equal(missing.status, 404);
   });
 });
+
+test('painel ao vivo: frame JPEG binário, input e suspend (#623)', async () => {
+  const calls = [];
+  const jpeg = Buffer.from([0xff, 0xd8, 7, 0xff, 0xd9]);
+  const call = async (method, p, body) => {
+    calls.push({ method, p, body });
+    if (p === '/v1/panes') return { status: 200, data: { panes } };
+    if (p === '/v1/capture-inline') return { status: 200, data: {
+      ok: true, data: jpeg.toString('base64'), width: 800, height: 563,
+      viewport: { width: 1280, height: 900 }, wasSuspended: true } };
+    if (p === '/v1/inline-input') return { status: 200, data: { ok: true } };
+    if (p === '/v1/panes/suspend') return { status: 200, data: { ok: true } };
+    return { status: 404, data: {} };
+  };
+  const server = createMobileServer({ call });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const denied = await fetch(`${base}/api/agents/pane-2/frame`, { method: 'POST' });
+    assert.equal(denied.status, 401);
+
+    const frame = await fetch(`${base}/api/agents/pane-2/frame`, {
+      method: 'POST', headers: { ...AUTH, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ width: 800, quality: 50 }),
+    });
+    assert.equal(frame.status, 200);
+    assert.equal(frame.headers.get('content-type'), 'image/jpeg');
+    assert.equal(frame.headers.get('x-viewport-width'), '1280');
+    assert.equal(frame.headers.get('x-was-suspended'), '1');
+    assert.deepEqual(Buffer.from(await frame.arrayBuffer()), jpeg);
+    const captureCall = calls.find(c => c.p === '/v1/capture-inline');
+    assert.equal(captureCall.body.pane, 'pane-2');
+
+    const input = await fetch(`${base}/api/agents/pane-2/input`, {
+      method: 'POST', headers: { ...AUTH, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'click', x: 100, y: 200 }),
+    });
+    assert.equal(input.status, 200);
+    const bad = await fetch(`${base}/api/agents/pane-2/input`, {
+      method: 'POST', headers: { ...AUTH, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'eval', x: 0, y: 0 }),
+    });
+    assert.equal(bad.status, 400);
+
+    const suspend = await fetch(`${base}/api/agents/pane-2/suspend`, {
+      method: 'POST', headers: { ...AUTH, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(suspend.status, 200);
+    assert.ok(calls.some(c => c.p === '/v1/panes/suspend' && c.body.pane === 'pane-2'));
+  } finally { server.close(); }
+});
+
+test('cockpit fechado: lista avisa em vez de quebrar (#623)', async () => {
+  const call = async () => { throw Object.assign(new Error('cockpit_fechado'), { status: 503 }); };
+  const server = createMobileServer({ call });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const list = await (await fetch(`${base}/api/agents`, { headers: AUTH })).json();
+    assert.equal(list.ok, false);
+    assert.equal(list.error, 'cockpit_fechado');
+    assert.deepEqual(list.agents, []);
+  } finally { server.close(); }
+});
+
+
+test('anti-CSRF: POST sem JSON ou com Origin estranha é recusado (#623)', async () => {
+  const call = async (method, p) => p === '/v1/panes'
+    ? { status: 200, data: { panes } } : { status: 200, data: { ok: true } };
+  const server = createMobileServer({ call });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const simples = await fetch(`${base}/api/agents/pane-1/input`, {
+      method: 'POST', headers: { ...AUTH, 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ kind: 'key', key: 'Enter' }),
+    });
+    assert.equal(simples.status, 415);
+    const estranha = await fetch(`${base}/api/agents/pane-1/input`, {
+      method: 'POST',
+      headers: { ...AUTH, 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: JSON.stringify({ kind: 'key', key: 'Enter' }),
+    });
+    assert.equal(estranha.status, 403);
+    const legitima = await fetch(`${base}/api/agents/pane-1/input`, {
+      method: 'POST',
+      headers: { ...AUTH, 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ kind: 'key', key: 'Enter' }),
+    });
+    assert.equal(legitima.status, 200);
+  } finally { server.close(); }
+});

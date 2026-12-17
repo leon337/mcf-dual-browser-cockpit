@@ -1,14 +1,19 @@
 #!/usr/bin/env node
-// mcf-mobile — MCF Multichat no celular (missão MCF #619).
+// mcf-mobile — MCF Multichat no celular (missões MCF #619 e #623).
 //
 // Serviço leve (Node puro, sem dependências) em loopback que serve uma
-// PWA mínima para ver os agentes e conversar com eles. Fala com a Agent
-// Bridge local do cockpit (mesma rota do tools/mcf-msg.mjs): envio em
-// segundo plano, sem roubar foco da GUI, sem segunda instância do
-// Multichat. Exposição somente via Tailscale Serve (tailnet-only);
-// nunca Funnel. Autenticação: identidade Tailscale injetada pelo Serve
-// (header Tailscale-User-Login) contra allowlist — sem senha/token no
-// celular e sem segredo no código.
+// PWA mínima com dois modos complementares:
+//  1. Conversar (#619): lista agentes, lê a conversa e envia mensagem
+//     pela Agent Bridge, sem roubar foco da GUI.
+//  2. Painel ao vivo (#623): transmite só o painel real do agente
+//     escolhido (captura JPEG via bridge) com relay de toque, rolagem
+//     e teclado. A sessão continua no computador, no perfil isolado de
+//     cada agente — nunca copia cookies/login para o celular.
+// Exposição somente via Tailscale Serve (tailnet-only); nunca Funnel.
+// Autenticação: identidade Tailscale injetada pelo Serve (header
+// Tailscale-User-Login) contra allowlist — sem senha/token no celular.
+// Só funciona com o Multichat aberto no computador; a UI avisa quando
+// estiver fechado.
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -44,12 +49,18 @@ export function agentView(pane) {
   };
 }
 
+// Descritor da Agent Bridge (porta/token) muda a cada restart do
+// cockpit: relê quando o arquivo muda e tenta de novo uma vez se a
+// chamada falhar, em vez de cachear para sempre (#623).
 let bridge = null;
-function loadBridge() {
-  if (!bridge) {
-    const cfgPath = path.join(os.homedir(),
-      '.config/mcf-dual-browser-cockpit/instances/notebook/agent-bridge.json');
+let bridgeMtimeMs = 0;
+function loadBridge(force = false) {
+  const cfgPath = path.join(os.homedir(),
+    '.config/mcf-dual-browser-cockpit/instances/notebook/agent-bridge.json');
+  const mtimeMs = fs.statSync(cfgPath).mtimeMs;
+  if (force || !bridge || mtimeMs !== bridgeMtimeMs) {
     const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    bridgeMtimeMs = mtimeMs;
     bridge = {
       base: `http://127.0.0.1:${cfg.port || 47831}`,
       headers: { Authorization: `Bearer ${cfg.token}`,
@@ -60,12 +71,26 @@ function loadBridge() {
 }
 
 async function bridgeCall(method, p, body) {
-  const { base, headers } = loadBridge();
-  const r = await fetch(base + p, { method, headers,
-    body: body ? JSON.stringify(body) : undefined });
-  const text = await r.text();
-  let data; try { data = JSON.parse(text); } catch { data = { raw: text }; }
-  return { status: r.status, data };
+  // Retry apenas quando seguro: GET (idempotente) ou 401 (nao executou,
+  // token velho apos restart). POST que falhou na rede pode ter
+  // executado — repetir duplicaria mensagem/input (#623 revisao R1).
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const { base, headers } = loadBridge(attempt > 0);
+      const r = await fetch(base + p, { method, headers,
+        signal: AbortSignal.timeout(10000),
+        body: body ? JSON.stringify(body) : undefined });
+      const text = await r.text();
+      let data; try { data = JSON.parse(text); } catch { data = { raw: text }; }
+      if (r.status === 401 && attempt === 0) continue;
+      return { status: r.status, data };
+    } catch (error) {
+      if (method !== 'GET' || attempt === 1) {
+        throw Object.assign(new Error('cockpit_fechado'), { status: 503, cause: error });
+      }
+    }
+  }
+  throw Object.assign(new Error('cockpit_fechado'), { status: 503 });
 }
 
 const PAGE = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
@@ -74,29 +99,48 @@ const PAGE = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="theme-color" content="#0b1118">
 <style>body{margin:0;font-family:system-ui;background:#0b1118;color:#e6eef8}
 header{padding:14px 16px;font-weight:700;font-size:18px;border-bottom:1px solid #22314a}
-.agent{display:flex;justify-content:space-between;padding:14px 16px;border-bottom:1px solid #1a2740;cursor:pointer}
+.agent{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid #1a2740}
 .agent small{color:#8fa5bf}.on{color:#5fd68a}.off{color:#e0b45f}
-#chat{display:none;flex-direction:column;height:100dvh}
+.agent .acts{display:flex;gap:8px}
+.agent button{padding:10px 12px;font-size:14px}
+.agent button.live{background:#7a3ff2}
+#chat,#live{display:none;flex-direction:column;height:100dvh}
 #msgs{flex:1;overflow:auto;padding:12px;white-space:pre-wrap;font-size:14px;line-height:1.45}
 form{display:flex;gap:8px;padding:10px;border-top:1px solid #22314a}
-textarea{flex:1;border-radius:10px;border:1px solid #2d3b50;background:#101a29;color:#e6eef8;padding:10px;font-size:16px}
+textarea,input{flex:1;border-radius:10px;border:1px solid #2d3b50;background:#101a29;color:#e6eef8;padding:10px;font-size:16px}
 button{border:0;border-radius:10px;background:#2f6fed;color:#fff;padding:0 16px;font-size:15px}
-#back{background:none;color:#9db8d8;padding:0 8px 0 0}</style></head><body>
+.back{background:none;color:#9db8d8;padding:0 8px 0 0}
+#frameWrap{flex:1;overflow:hidden;background:#000;display:flex;align-items:flex-start;justify-content:center;touch-action:none}
+#frame{width:100%;height:auto;display:block;user-select:none;-webkit-user-drag:none}
+#liveStatus{padding:6px 12px;font-size:13px;color:#8fa5bf;border-top:1px solid #22314a}
+#kbd{display:flex;gap:8px;padding:10px;border-top:1px solid #22314a}
+#kbd button{padding:0 12px}
+.notice{padding:16px;color:#e0b45f;line-height:1.5}</style></head><body>
 <div id="list"><header>MCF Multichat</header><div id="agents">Carregando…</div></div>
-<div id="chat"><header><button id="back">←</button><span id="who"></span></header>
+<div id="chat"><header><button class="back" id="backChat">←</button><span id="who"></span></header>
 <div id="msgs"></div><form id="send"><textarea id="text" rows="2" placeholder="Mensagem para o agente"></textarea>
 <button>Enviar</button></form></div>
+<div id="live"><header><button class="back" id="backLive">←</button><span id="whoLive"></span></header>
+<div id="frameWrap"><img id="frame" alt="Painel ao vivo do agente"></div>
+<div id="liveStatus">Conectando ao painel…</div>
+<div id="kbd"><input id="kbdText" placeholder="Digitar no painel" autocomplete="off">
+<button id="kbdInsert">Inserir</button><button id="kbdEnter">Enter</button><button id="kbdBack">⌫</button></div></div>
 <script>
-let current=null;
+let current=null, live=null, viewport={width:1280,height:900}, frameTimer=null, frameUrl=null, wasSuspended=false, liveGen=0;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $=id=>document.getElementById(id);
 async function loadAgents(){
   const r=await fetch('api/agents'); const d=await r.json();
+  if(!d.ok){$('agents').innerHTML='<div class="notice">O Multichat está fechado no computador. Abra ele lá e atualize esta página — o celular é a janela, o trabalho acontece no computador.</div>';return;}
   $('agents').innerHTML=d.agents.map(a=>
-    '<div class="agent" data-id="'+a.id+'"><div><b>'+a.name+'</b><br><small>'+a.profileId+'</small></div>'+
-    '<span class="'+(a.suspended?'off':'on')+'">'+(a.suspended?'suspenso':'ativo')+'</span></div>').join('')
-    || 'Nenhum painel aberto no computador.';
-  document.querySelectorAll('.agent').forEach(el=>el.onclick=()=>open(el.dataset.id,
-    d.agents.find(a=>a.id===el.dataset.id).name));
+    '<div class="agent"><div><b>'+esc(a.name)+'</b> <span class="'+(a.suspended?'off':'on')+'">'+(a.suspended?'suspenso':'ativo')+'</span><br><small>'+esc(a.profileId)+'</small></div>'+
+    '<div class="acts"><button data-chat="'+a.id+'">Conversar</button>'+
+    '<button class="live" data-live="'+a.id+'">Painel ao vivo</button></div></div>').join('')
+    || '<div class="notice">Nenhum painel aberto no computador.</div>';
+  document.querySelectorAll('[data-chat]').forEach(el=>el.onclick=()=>openChat(el.dataset.chat,
+    d.agents.find(a=>a.id===el.dataset.chat).name));
+  document.querySelectorAll('[data-live]').forEach(el=>el.onclick=()=>{const a=d.agents.find(x=>x.id===el.dataset.live);
+    openLive(a.id,a.name,a.suspended);});
 }
 async function refresh(){
   if(!current)return;
@@ -106,15 +150,98 @@ async function refresh(){
   m.textContent=d.text||'(sem texto)';
   if(atBottom)m.scrollTop=m.scrollHeight;
 }
-async function open(id,name){current=id;$('who').textContent=name;
+async function openChat(id,name){current=id;$('who').textContent=name;
   $('list').style.display='none';$('chat').style.display='flex';
   $('msgs').textContent='Carregando…';await refresh();$('msgs').scrollTop=$('msgs').scrollHeight;}
-$('back').onclick=()=>{current=null;$('chat').style.display='none';$('list').style.display='block';loadAgents();};
+$('backChat').onclick=()=>{current=null;$('chat').style.display='none';$('list').style.display='block';loadAgents();};
 $('send').onsubmit=async e=>{e.preventDefault();const t=$('text').value.trim();if(!t||!current)return;
   $('text').value='';await fetch('api/agents/'+encodeURIComponent(current)+'/send',
   {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:t})});
   setTimeout(refresh,1500);};
 setInterval(()=>{if(current)refresh();},6000);
+
+// --- Painel ao vivo (#623): um painel por vez, fps adaptativo ---
+async function fetchFrame(gen){
+  if(gen!==liveGen)return;
+  if(!live||document.hidden){frameTimer=setTimeout(()=>fetchFrame(gen),800);return;}
+  const t0=performance.now();
+  try{
+    const w=Math.min(1100,Math.max(480,Math.round(innerWidth*devicePixelRatio)));
+    const r=await fetch('api/agents/'+encodeURIComponent(live)+'/frame',
+      {method:'POST',headers:{'Content-Type':'application/json'},
+       body:JSON.stringify({width:w,quality:55})});
+    if(!r.ok)throw new Error('frame '+r.status);
+    viewport={width:Number(r.headers.get('x-viewport-width'))||viewport.width,
+              height:Number(r.headers.get('x-viewport-height'))||viewport.height};
+    const blob=await r.blob();
+    const url=URL.createObjectURL(blob);
+    $('frame').src=url;
+    if(frameUrl)URL.revokeObjectURL(frameUrl);
+    frameUrl=url;
+    $('liveStatus').textContent='Painel ao vivo · toque para clicar, arraste para rolar';
+  }catch(e){
+    $('liveStatus').textContent='Sem imagem — o Multichat pode ter fechado no computador.';
+  }
+  const dt=performance.now()-t0;
+  if(gen===liveGen)frameTimer=setTimeout(()=>fetchFrame(gen),Math.max(120,Math.min(1500,450-dt)));
+}
+function openLive(id,name,suspended){live=id;wasSuspended=!!suspended;
+  $('whoLive').textContent=name+' · painel ao vivo';
+  $('list').style.display='none';$('live').style.display='flex';
+  $('liveStatus').textContent=suspended?'Acordando o painel no computador…':'Conectando ao painel…';
+  fetchFrame(++liveGen);}
+async function closeLive(){
+  const id=live, suspend=wasSuspended; live=null; liveGen++;
+  clearTimeout(frameTimer);
+  $('live').style.display='none';$('list').style.display='block';
+  if(id&&suspend){try{await fetch('api/agents/'+encodeURIComponent(id)+'/suspend',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});}catch(e){}}
+  loadAgents();}
+$('backLive').onclick=closeLive;
+addEventListener('pagehide',()=>{
+  if(live&&wasSuspended){
+    navigator.sendBeacon('api/agents/'+encodeURIComponent(live)+'/suspend',
+      new Blob(['{}'],{type:'application/json'}));
+  }
+});
+let inputChain=Promise.resolve();
+function sendInput(body){
+  if(!live)return;
+  const id=live;
+  inputChain=inputChain.then(async()=>{
+    try{
+      const r=await fetch('api/agents/'+encodeURIComponent(id)+'/input',
+        {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      if(!r.ok)$('liveStatus').textContent='Input recusado pelo computador ('+r.status+').';
+    }catch(e){$('liveStatus').textContent='Input nao chegou ao computador.';}
+  });
+}
+function paneCoords(e){
+  const r=$('frame').getBoundingClientRect();
+  const fx=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width));
+  const fy=Math.max(0,Math.min(1,(e.clientY-r.top)/r.height));
+  return {x:Math.round(fx*viewport.width),y:Math.round(fy*viewport.height)};
+}
+let touchStart=null;
+const wrap=$('frameWrap');
+wrap.addEventListener('pointerdown',e=>{touchStart={x:e.clientX,y:e.clientY,t:Date.now()};});
+wrap.addEventListener('pointerup',e=>{
+  if(!touchStart)return;
+  const dx=e.clientX-touchStart.x, dy=e.clientY-touchStart.y;
+  const c=paneCoords(e);
+  if(Math.abs(dy)>24&&Math.abs(dy)>Math.abs(dx)){
+    sendInput({kind:'scroll',x:c.x,y:c.y,deltaY:Math.round(-dy*3)});
+  }else if(Math.hypot(dx,dy)<12){
+    sendInput({kind:'click',x:c.x,y:c.y});
+  }
+  touchStart=null;
+});
+wrap.addEventListener('wheel',e=>{e.preventDefault();const c=paneCoords(e);
+  sendInput({kind:'scroll',x:c.x,y:c.y,deltaY:Math.round(e.deltaY)});},{passive:false});
+$('kbdInsert').onclick=()=>{const t=$('kbdText').value;if(!t)return;$('kbdText').value='';
+  sendInput({kind:'text',text:t});};
+$('kbdText').addEventListener('keydown',e=>{if(e.key==='Enter')$('kbdInsert').click();});
+$('kbdEnter').onclick=()=>sendInput({kind:'key',key:'Enter'});
+$('kbdBack').onclick=()=>sendInput({kind:'key',key:'Backspace'});
 loadAgents();
 </script></body></html>`;
 
@@ -139,6 +266,22 @@ export function createMobileServer({ call = bridgeCall, allowed = ALLOWED_USERS 
       if (!isAuthorized(req.headers, allowed)) {
         return sendJson(res, 401, { ok: false, error: 'unauthorized_tailnet_identity' });
       }
+      if (req.method === 'POST') {
+        // Anti-CSRF (#623 revisao R1): identidade Tailscale sozinha nao
+        // basta; POST simples de outro site nao pode disparar input.
+        const ct = String(req.headers['content-type'] || '');
+        if (!ct.startsWith('application/json')) {
+          return sendJson(res, 415, { ok: false, error: 'json_required' });
+        }
+        const origin = req.headers.origin;
+        if (origin) {
+          let originHost = '';
+          try { originHost = new URL(origin).host; } catch {}
+          if (!originHost || originHost !== req.headers.host) {
+            return sendJson(res, 403, { ok: false, error: 'origin_nao_permitida' });
+          }
+        }
+      }
       if (route === '/' || route === '/index.html') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store' });
@@ -149,8 +292,12 @@ export function createMobileServer({ call = bridgeCall, allowed = ALLOWED_USERS 
         return res.end(MANIFEST);
       }
       if (route === '/api/agents' && req.method === 'GET') {
-        const { data } = await call('GET', '/v1/panes');
-        return sendJson(res, 200, { ok: true, agents: (data.panes || []).map(agentView) });
+        try {
+          const { data } = await call('GET', '/v1/panes');
+          return sendJson(res, 200, { ok: true, agents: (data.panes || []).map(agentView) });
+        } catch {
+          return sendJson(res, 200, { ok: false, error: 'cockpit_fechado', agents: [] });
+        }
       }
       const read = route.match(/^\/api\/agents\/([^/]+)\/read$/);
       if (read && req.method === 'GET') {
@@ -173,6 +320,57 @@ export function createMobileServer({ call = bridgeCall, allowed = ALLOWED_USERS 
           { pane: pane.id, message: final });
         return sendJson(res, data.ok ? 200 : 502,
           { ok: Boolean(data.ok), http: status, delivery: data });
+      }
+      // Painel ao vivo (#623): frame JPEG binário do painel real.
+      const frame = route.match(/^\/api\/agents\/([^/]+)\/frame$/);
+      if (frame && req.method === 'POST') {
+        const pane = await resolvePaneWith(call, decodeURIComponent(frame[1]));
+        const body = await readJsonBody(req);
+        const { status, data } = await call('POST', '/v1/capture-inline', {
+          pane: pane.id,
+          width: Number(body.width) || 900,
+          quality: Number(body.quality) || 55,
+        });
+        if (!data.ok || !data.data) {
+          return sendJson(res, status === 200 ? 502 : status,
+            { ok: false, error: data.error || 'frame_indisponivel' });
+        }
+        const jpeg = Buffer.from(data.data, 'base64');
+        res.writeHead(200, {
+          'Content-Type': 'image/jpeg',
+          'Cache-Control': 'no-store',
+          'Content-Length': jpeg.length,
+          'X-Viewport-Width': String(data.viewport?.width || data.width || ''),
+          'X-Viewport-Height': String(data.viewport?.height || data.height || ''),
+          'X-Was-Suspended': data.wasSuspended ? '1' : '0',
+        });
+        return res.end(jpeg);
+      }
+      const input = route.match(/^\/api\/agents\/([^/]+)\/input$/);
+      if (input && req.method === 'POST') {
+        const pane = await resolvePaneWith(call, decodeURIComponent(input[1]));
+        const body = await readJsonBody(req);
+        const kind = String(body.kind || '');
+        if (!['click', 'scroll', 'text', 'key'].includes(kind)) {
+          return sendJson(res, 400, { ok: false, error: 'unsupported_kind' });
+        }
+        const payload = { pane: pane.id, kind,
+          x: Math.max(0, Math.round(Number(body.x) || 0)),
+          y: Math.max(0, Math.round(Number(body.y) || 0)) };
+        if (kind === 'scroll') payload.deltaY = Number(body.deltaY) || 0;
+        if (kind === 'text') payload.text = String(body.text || '').slice(0, 2000);
+        if (kind === 'key') payload.key = String(body.key || '');
+        const { status, data } = await call('POST', '/v1/inline-input', payload);
+        return sendJson(res, data.ok ? 200 : status,
+          { ok: Boolean(data.ok), error: data.error || null });
+      }
+      const suspend = route.match(/^\/api\/agents\/([^/]+)\/suspend$/);
+      if (suspend && req.method === 'POST') {
+        const pane = await resolvePaneWith(call, decodeURIComponent(suspend[1]));
+        const { status, data } = await call('POST', '/v1/panes/suspend',
+          { pane: pane.id });
+        return sendJson(res, data.ok ? 200 : status,
+          { ok: Boolean(data.ok), error: data.error || null });
       }
       return sendJson(res, 404, { ok: false, error: 'not_found' });
     } catch (error) {

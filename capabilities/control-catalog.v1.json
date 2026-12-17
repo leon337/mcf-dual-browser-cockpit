@@ -1140,6 +1140,13 @@
     },
     {
       "method": "POST",
+      "path": "/v1/panes/suspend",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "Suspende um painel liberando RAM; guardas de geracao/loading/reconciliacao no main. Usado pelo modo painel ao vivo no celular (#623)."
+    },
+    {
+      "method": "POST",
       "path": "/v1/panes/focus",
       "authorization": "ephemeral bearer token + instance header",
       "effect": "mutation",

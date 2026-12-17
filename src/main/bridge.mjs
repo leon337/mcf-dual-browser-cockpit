@@ -42,6 +42,7 @@ export class LocalAgentBridge {
     listPanes = null,
     openPane = null,
     closePane = null,
+    suspendPane = null,
     focusPane = null,
     prepareBackgroundPane = null,
     getStageState = null,
@@ -86,6 +87,7 @@ export class LocalAgentBridge {
     this.listPanes = typeof listPanes === 'function' ? listPanes : null;
     this.openPane = typeof openPane === 'function' ? openPane : null;
     this.closePane = typeof closePane === 'function' ? closePane : null;
+    this.suspendPane = typeof suspendPane === 'function' ? suspendPane : null;
     this.focusPane = typeof focusPane === 'function' ? focusPane : null;
     this.prepareBackgroundPane = typeof prepareBackgroundPane === 'function'
       ? prepareBackgroundPane : null;
@@ -98,6 +100,7 @@ export class LocalAgentBridge {
     this.paused = false;
     this.busy = false;
     this.mutationQueue = [];
+    this.livePaneOps = 0; // capture-inline em voo (#623)
     this.currentMutation = null;
     this.mutationQueueTimeoutMs = 20000;
     this.uploadDir = uploadDir;
@@ -1430,6 +1433,26 @@ export class LocalAgentBridge {
         return json(res, status, result ?? { ok: false, error: 'pane_close_failed' });
       }
 
+      // Suspender painel (missao MCF #623): o modo painel ao vivo no
+      // celular acorda o painel ao abrir e pede suspensao ao sair, se ele
+      // ja estava suspenso. As guardas de seguranca (geracao, loading,
+      // reconciliacao) vivem no suspendPane do main.
+      if (req.method === 'POST' && requestUrl.pathname === '/v1/panes/suspend') {
+        if (typeof this.suspendPane !== 'function') {
+          return json(res, 503, { ok: false, error: 'pane_management_unavailable' });
+        }
+        const body = await readJson(req);
+        // Espera captura ao vivo em voo terminar (fast-path) para nao
+        // destruir o webContents no meio dela.
+        for (let i = 0; i < 40 && this.livePaneOps > 0; i++) {
+          await new Promise(r => setTimeout(r, 50));
+        }
+        const result = await this.suspendPane(body?.pane ?? body?.paneId ?? '');
+        const status = result?.ok ? 200
+          : result?.error === 'pane_not_found' ? 404 : 409;
+        return json(res, status, result ?? { ok: false, error: 'pane_suspend_failed' });
+      }
+
       if (req.method === 'GET' && requestUrl.pathname === '/v1/agent-sessions') {
         if (typeof this.listAgentSessions !== 'function') {
           return json(res, 503, { ok: false, error: 'agent_sessions_unavailable' });
@@ -1695,6 +1718,86 @@ export class LocalAgentBridge {
           return { ok: true, pane, page: text };
         });
         return json(res, result.ok ? 200 : 503, result);
+      }
+      // Painel ao vivo no celular (missao MCF #623): captura e input
+      // acordam painel suspenso/oculto em segundo plano (bounds reais,
+      // sem palco nem foco) em vez de 503; restore() devolve os bounds.
+      if ((req.method === 'POST' && requestUrl.pathname === '/v1/capture-inline')
+          || (req.method === 'POST' && requestUrl.pathname === '/v1/inline-input')) {
+        const { pane } = this.#paneWebContents(body?.pane);
+        if (!pane) return json(res, 400, { ok: false, error: 'valid_pane_required' });
+        // Sem onAgentPaneActivity: painel ao vivo e segundo plano,
+        // nao promove o painel ao palco do desktop (#623 revisao R1).
+        if (requestUrl.pathname === '/v1/inline-input'
+            && typeof this.getAgentRecoveryCheckpoint === 'function') {
+          const checkpoint = await this.getAgentRecoveryCheckpoint({ pane });
+          if (checkpoint?.recoveryRequired || checkpoint?.mutationAllowed === false) {
+            return json(res, 409, { ok: false, error: 'recovery_required', pane, checkpoint });
+          }
+        }
+        this.livePaneOps++;
+        let result;
+        try {
+          result = await this.#withBackgroundPane(pane, async (wc, prepared) => {
+          if (!wc || wc.isDestroyed?.()) {
+            return { status: 503, payload: { ok: false, pane, error: 'pane_unavailable' } };
+          }
+          if (requestUrl.pathname === '/v1/capture-inline') {
+            const maxWidth = Math.max(320, Math.min(1400,
+              Math.round(Number(body?.width) || 1100)));
+            const quality = Math.max(30, Math.min(85,
+              Math.round(Number(body?.quality) || 55)));
+            let image = await wc.capturePage();
+            const size = typeof image.getSize === 'function'
+              ? image.getSize() : { width: 0, height: 0 };
+            if (size.width > maxWidth && typeof image.resize === 'function') {
+              image = image.resize({ width: maxWidth, quality: 'good' });
+            }
+            const outSize = typeof image.getSize === 'function'
+              ? image.getSize() : size;
+            const jpeg = typeof image.toJPEG === 'function'
+              ? image.toJPEG(quality) : image.toPNG();
+            return { status: 200, payload: {
+              ok: true, pane, format: 'jpeg',
+              title: typeof wc.getTitle === 'function' ? wc.getTitle() : null,
+              url: typeof wc.getURL === 'function' ? wc.getURL() : null,
+              width: outSize.width || null, height: outSize.height || null,
+              viewport: { width: size.width || null, height: size.height || null },
+              wasSuspended: prepared?.wasSuspended === true,
+              bytes: jpeg.length, data: jpeg.toString('base64'),
+            } };
+          }
+          const kind = String(body.kind || '');
+          const x = Math.max(0, Math.round(Number(body.x) || 0));
+          const y = Math.max(0, Math.round(Number(body.y) || 0));
+          if (kind === 'click') {
+            wc.sendInputEvent({ type: 'mouseMove', x, y });
+            wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+            wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+          } else if (kind === 'scroll') {
+            const deltaY = Math.max(-2400, Math.min(2400, Number(body.deltaY) || 0));
+            wc.sendInputEvent({ type: 'mouseWheel', x, y, deltaX: 0, deltaY });
+          } else if (kind === 'text') {
+            const text = String(body.text || '').slice(0, 2000);
+            if (!text) return { status: 400, payload: { ok: false, error: 'empty_text' } };
+            await wc.insertText(text);
+          } else if (kind === 'key') {
+            const allowed = new Set(['Enter', 'Escape', 'Tab', 'Backspace',
+              'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+              'Home', 'End', 'PageUp', 'PageDown']);
+            const keyCode = String(body.key || '');
+            if (!allowed.has(keyCode)) {
+              return { status: 400, payload: { ok: false, error: 'unsupported_key' } };
+            }
+            wc.sendInputEvent({ type: 'keyDown', keyCode });
+            wc.sendInputEvent({ type: 'keyUp', keyCode });
+          } else {
+            return { status: 400, payload: { ok: false, error: 'unsupported_kind' } };
+          }
+          return { status: 200, payload: { ok: true, pane, kind } };
+          });
+        } finally { this.livePaneOps--; }
+        return json(res, result.status, result.payload);
       }
       const target = this.#automationTarget(body?.pane ?? requestUrl.searchParams.get('pane'));
       if (!target.ok) {
@@ -2102,61 +2205,6 @@ export class LocalAgentBridge {
         return json(res, 200, { ok: true, pane, filename: path.basename(file) });
       }
 
-
-      if (req.method === 'POST' && requestUrl.pathname === '/v1/capture-inline') {
-        // Visao inline: JPEG exato deste pane, so em memoria (base64 na
-        // resposta local autenticada), sem gravar em disco. Reduz para
-        // no maximo 1100 px de largura para aliviar CPU/RAM/rede local.
-        let image = await wc.capturePage();
-        const size = typeof image.getSize === 'function'
-          ? image.getSize() : { width: 0, height: 0 };
-        if (size.width > 1100 && typeof image.resize === 'function') {
-          image = image.resize({ width: 1100, quality: 'good' });
-        }
-        const outSize = typeof image.getSize === 'function'
-          ? image.getSize() : size;
-        const jpeg = typeof image.toJPEG === 'function'
-          ? image.toJPEG(55) : image.toPNG();
-        return json(res, 200, {
-          ok: true, pane, format: 'jpeg',
-          title: typeof wc.getTitle === 'function' ? wc.getTitle() : null,
-          url: typeof wc.getURL === 'function' ? wc.getURL() : null,
-          width: outSize.width || null, height: outSize.height || null,
-          bytes: jpeg.length, data: jpeg.toString('base64'),
-        });
-      }
-
-      if (req.method === 'POST' && requestUrl.pathname === '/v1/inline-input') {
-        // Input do usuario no visor inline, exato neste webContents.
-        const kind = String(body.kind || '');
-        const x = Math.max(0, Math.round(Number(body.x) || 0));
-        const y = Math.max(0, Math.round(Number(body.y) || 0));
-        if (kind === 'click') {
-          wc.sendInputEvent({ type: 'mouseMove', x, y });
-          wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
-          wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
-        } else if (kind === 'scroll') {
-          const deltaY = Math.max(-2400, Math.min(2400, Number(body.deltaY) || 0));
-          wc.sendInputEvent({ type: 'mouseWheel', x, y, deltaX: 0, deltaY });
-        } else if (kind === 'text') {
-          const text = String(body.text || '').slice(0, 500);
-          if (!text) return json(res, 400, { ok: false, error: 'empty_text' });
-          await wc.insertText(text);
-        } else if (kind === 'key') {
-          const allowed = new Set(['Enter', 'Escape', 'Tab', 'Backspace',
-            'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-            'Home', 'End', 'PageUp', 'PageDown']);
-          const keyCode = String(body.key || '');
-          if (!allowed.has(keyCode)) {
-            return json(res, 400, { ok: false, error: 'unsupported_key' });
-          }
-          wc.sendInputEvent({ type: 'keyDown', keyCode });
-          wc.sendInputEvent({ type: 'keyUp', keyCode });
-        } else {
-          return json(res, 400, { ok: false, error: 'unsupported_kind' });
-        }
-        return json(res, 200, { ok: true, pane, kind });
-      }
 
       if (req.method === 'POST' && requestUrl.pathname === '/v1/capture') {
         if (pane === 'workspace' && typeof this.captureWorkspace === 'function') {

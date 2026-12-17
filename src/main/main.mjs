@@ -2248,6 +2248,7 @@ function createWindow() {
     closePane: closeAdditionalPane,
     focusPane: focusStagePane,
     prepareBackgroundPane,
+    suspendPane,
     getStageState,
     inspectPaneAuth,
     onAgentPaneActivity: notifyAgentPaneActivity,
@@ -2704,7 +2705,10 @@ async function suspendPane(paneId) {
     suspended: paneRegistry.isSuspended(id),
     auxWindowOpen: [...(paneAuxWindows.get(id) ?? [])]
       .some(win => win && !win.isDestroyed()),
-    bridgeBusy: Boolean(bridgeState.busy),
+    // A propria rota /v1/panes/suspend ocupa a fila de mutacao; ela
+    // nao e uma entrega em andamento (#623 revisao R1).
+    bridgeBusy: Boolean(bridgeState.busy)
+      && bridgeState.currentMutation?.path !== '/v1/panes/suspend',
     queueDepth: bridgeState.queueDepth ?? 0,
     reconciliationRequired: paneReconciliationRequired(id),
     generationActive,
