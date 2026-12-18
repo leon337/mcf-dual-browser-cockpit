@@ -26,6 +26,11 @@ import {
 import { applyPaneViewBounds } from './pane-view-bounds.mjs';
 import { suspensionBlockReason, planBootPanes } from './pane-suspension.mjs';
 import { BATON_SCHEMA, createBatonStore, batonMatchesPane } from './baton.mjs';
+import {
+  MISSION_SESSIONS_SCHEMA, createMissionSessionStore, planMissionSessionOpen,
+  planIdleSweep, normalizeMissionId, normalizeAgent, profileForAgent,
+  parseMissionPaneLabel, normalizeThreadUrl, isReopenableThreadUrl,
+} from './mission-sessions.mjs';
 import { AUTH_PROBE_SCRIPT, classifyAuthSurface } from './auth-detector.mjs';
 import { observeTurns, observeTurnNodes, findSendControl } from './message-dom.mjs';
 import { isAllowedNavigationUrl, windowOpenDecision } from './window-open-policy.mjs';
@@ -116,6 +121,11 @@ let bridge = null;
 // Bastao visivel (#614): estado por missao, persistido em baton-state.json
 // (mesmo padrao atomico de control-settings.json; sobrevive a reinicio).
 let batonStore = createBatonStore();
+// Sessoes paralelas por par (missao, agente) (#629): registro persistente
+// em mission-sessions.json; resumedAt/lastUsedAt alimentam dwell/LRU.
+let missionSessionStore = createMissionSessionStore();
+const paneResumedAt = new Map();
+const paneLastUsedAt = new Map();
 let paneAgentRuntime = null;
 let restoredRuntimeState = null;
 let runtimePersistTimer = null;
@@ -231,6 +241,8 @@ function snapshotRuntimeState() {
       provider: pane.provider,
       profileId: pane.profileId,
       label: pane.label,
+      missionId: pane.missionId ?? null,
+      agent: pane.agent ?? null,
       suspended: pane.suspended === true,
       url: normalizeRestoredUrl(
         wc?.getURL?.() || (pane.suspended ? pane.initialUrl : fallback?.url || pane.initialUrl),
@@ -261,6 +273,7 @@ function snapshotRuntimeState() {
 function persistRuntimeState() {
   const state = snapshotRuntimeState();
   if (!state) return null;
+  syncMissionSessionsFromPanes();
   const file = runtimeStateFile();
   atomicJson(file, state);
   restoredRuntimeState = state;
@@ -2055,6 +2068,7 @@ function instantiatePaneView({ id, provider, profileId, url, legacyId = null }) 
   });
   paneViews.set(id, view);
   paneRegistry.attachView(id, view);
+  paneResumedAt.set(id, Date.now());
   const applyZoom = () => {
     try { view.webContents.setZoomFactor(zoomForProfile(profileId)); } catch {}
   };
@@ -2068,7 +2082,7 @@ function instantiatePaneView({ id, provider, profileId, url, legacyId = null }) 
   return view;
 }
 
-function createPaneView({ id, provider, profileId, label = '', url = '', legacyId = null, suspended = false }) {
+function createPaneView({ id, provider, profileId, label = '', url = '', legacyId = null, suspended = false, missionId = null, agent = null }) {
   if (!SUPPORTED_PROVIDERS.includes(provider)) throw new Error('unsupported_provider');
   if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(String(id || ''))) throw new Error('invalid_pane_id');
   if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(String(profileId || ''))) throw new Error('invalid_profile_id');
@@ -2085,6 +2099,7 @@ function createPaneView({ id, provider, profileId, label = '', url = '', legacyI
   paneRegistry.register({
     id, provider, profileId, partition, label: label || deriveLabelForPane(provider, targetUrl),
     initialUrl: targetUrl, view: null, suspended: suspended === true,
+    missionId, agent,
   });
   if (suspended === true) return null;
   return instantiatePaneView({ id, provider, profileId, url: targetUrl, legacyId });
@@ -2103,6 +2118,10 @@ function resumePaneView(id) {
     legacyId: id === 'chat' || id === 'workspace' ? id : null,
   });
   viewState[id] = { url, title: pane.label || id, loading: true, canGoBack: false, canGoForward: false };
+  if (pane.missionId && pane.agent) {
+    missionSessionStore.setState(pane.missionId, pane.agent, 'active', { paneId: id });
+    persistMissionSessions();
+  }
   emitBridgeEvent({ level: 'info', message: `Painel retomado: ${pane.label || id}` });
   return view;
 }
@@ -2190,11 +2209,24 @@ function createViews() {
         label: String(savedPane.label || '').slice(0, 80),
         url: savedPane.url,
         suspended: bootPlan.get(savedPane.id) === 'suspended',
+        // Par incompleto no estado salvo nao pode derrubar o painel.
+        missionId: normalizeMissionId(savedPane.missionId)
+          && normalizeAgent(savedPane.agent)
+          ? normalizeMissionId(savedPane.missionId) : null,
+        agent: normalizeMissionId(savedPane.missionId)
+          && normalizeAgent(savedPane.agent)
+          ? normalizeAgent(savedPane.agent) : null,
       });
     } catch (error) {
       emitBridgeEvent({ level: 'error', message: `Painel restaurado ${savedPane.id}: ${error.message}` });
     }
   }
+  // Relogio de idle comeca no boot: atividade anterior desconhecida nao
+  // pode suspender painel recem-restaurado.
+  for (const pane of paneRegistry.list()) {
+    if (!paneLastUsedAt.has(pane.id)) paneLastUsedAt.set(pane.id, Date.now());
+  }
+  syncMissionSessionsFromPanes();
   updateViewBounds();
 }
 
@@ -2293,6 +2325,9 @@ function createWindow() {
     ),
     getBaton: getBatonState,
     transferBaton,
+    listMissionSessions,
+    openMissionSession,
+    sweepMissionSessions,
     onEvent: emitBridgeEvent,
   });
 
@@ -2462,6 +2497,10 @@ function listPaneStates() {
       provider: pane.provider,
       profileId: pane.profileId,
       label: pane.label,
+      missionId: pane.missionId ?? null,
+      agent: pane.agent ?? null,
+      lastUsedAt: paneLastUsedAt.get(pane.id) ?? null,
+      resumedAt: paneResumedAt.get(pane.id) ?? null,
       suspended: pane.suspended === true,
       zoomFactor: zoomForProfile(pane.profileId),
       available: Boolean(wc && !wc.isDestroyed?.()),
@@ -2503,7 +2542,11 @@ function createAdditionalPane(input = {}) {
   const id = 'pane-' + randomUUID().replaceAll('-', '').slice(0, 10);
   const label = String(input.label || deriveLabelForPane(provider, url)).trim().slice(0, 80);
   try {
-    createPaneView({ id, provider, profileId, label, url });
+    createPaneView({
+      id, provider, profileId, label, url,
+      missionId: normalizeMissionId(input.missionId),
+      agent: normalizeAgent(input.agent),
+    });
     viewState[id] = { url, title: label, loading: true, canGoBack: false, canGoForward: false };
     syncStageOrder();
     if (input.focus !== false) {
@@ -2549,6 +2592,7 @@ function prepareBackgroundPane(input = {}) {
   if (!view || view.webContents.isDestroyed()) {
     return { ok: false, error: 'pane_view_unavailable', paneId: id, wasSuspended };
   }
+  paneLastUsedAt.set(id, Date.now());
   const boundsBefore = view.getBounds();
   const wasHidden = boundsBefore.width < 100 || boundsBefore.height < 100;
   backgroundPreparedPanes.set(id, (backgroundPreparedPanes.get(id) || 0) + 1);
@@ -2577,6 +2621,7 @@ function focusStagePane(input = {}) {
   const requested = typeof input === 'string' ? input : (input?.pane ?? input?.paneId ?? '');
   const id = paneRegistry.resolveId(requested);
   if (!id) return { ok: false, error: 'pane_not_found' };
+  paneLastUsedAt.set(id, Date.now());
   if (input?.background) {
     const prepared = prepareBackgroundPane({ pane: id });
     return { ok: prepared.ok, paneId: id, background: true,
@@ -2642,6 +2687,7 @@ function toggleMaximizePane(paneId) {
 function notifyAgentPaneActivity(paneId) {
   const id = paneRegistry.resolveId(paneId);
   if (!id) return;
+  paneLastUsedAt.set(id, Date.now());
   agentActivePaneId = id;
   if (id !== pinnedPaneId) {
     const visible = getStageState().visibleStageIds;
@@ -2692,7 +2738,7 @@ function paneReconciliationRequired(id) {
 // Manual suspension (#603): destroy the view, keep registry/profile/URL.
 // Guards refuse core panes, pending reconciliation/delivery, active
 // generation and open aux (OAuth) windows.
-async function suspendPane(paneId) {
+async function suspendPane(paneId, { internal = false } = {}) {
   const id = paneRegistry.resolveId(paneId);
   if (!id) return { ok: false, error: 'pane_not_found' };
   const wc = getPane(id);
@@ -2706,10 +2752,11 @@ async function suspendPane(paneId) {
     auxWindowOpen: [...(paneAuxWindows.get(id) ?? [])]
       .some(win => win && !win.isDestroyed()),
     // A propria rota /v1/panes/suspend ocupa a fila de mutacao; ela
-    // nao e uma entrega em andamento (#623 revisao R1).
-    bridgeBusy: Boolean(bridgeState.busy)
+    // nao e uma entrega em andamento (#623 revisao R1). Suspensao interna
+    // do planner #629 ja roda serializada dentro da fila: idem.
+    bridgeBusy: !internal && Boolean(bridgeState.busy)
       && bridgeState.currentMutation?.path !== '/v1/panes/suspend',
-    queueDepth: bridgeState.queueDepth ?? 0,
+    queueDepth: internal ? 0 : (bridgeState.queueDepth ?? 0),
     reconciliationRequired: paneReconciliationRequired(id),
     generationActive,
     loading: Boolean(wc && !wc.isDestroyed() && wc.isLoading()),
@@ -2720,7 +2767,14 @@ async function suspendPane(paneId) {
   try { if (view) mainWindow?.contentView?.removeChildView(view); } catch {}
   try { if (view && !view.webContents.isDestroyed()) view.webContents.destroy(); } catch {}
   paneViews.delete(id);
-  paneRegistry.suspend(id, normalizeRestoredUrl(lastUrl, paneRegistry.describe(id)?.initialUrl, paneRegistry.describe(id)?.provider));
+  const describedBeforeSuspend = paneRegistry.describe(id);
+  paneRegistry.suspend(id, normalizeRestoredUrl(lastUrl, describedBeforeSuspend?.initialUrl, describedBeforeSuspend?.provider));
+  if (describedBeforeSuspend?.missionId && describedBeforeSuspend?.agent) {
+    missionSessionStore.setState(
+      describedBeforeSuspend.missionId, describedBeforeSuspend.agent, 'suspended',
+      { paneId: id, threadUrl: normalizeThreadUrl(lastUrl) ?? undefined });
+    persistMissionSessions();
+  }
   const authTimer = paneAuthTimers.get(id);
   if (authTimer) clearTimeout(authTimer);
   paneAuthTimers.delete(id);
@@ -2746,6 +2800,17 @@ function closeAdditionalPane(paneId) {
   const id = paneRegistry.resolveId(paneId);
   if (!id) return { ok: false, error: 'pane_not_found' };
   if (['chat', 'workspace'].includes(id)) return { ok: false, error: 'core_pane_cannot_be_closed' };
+  // Fechamento sem perda (#629): a thread fica no registro para reabrir.
+  const describedBeforeClose = paneRegistry.describe(id);
+  if (describedBeforeClose?.missionId && describedBeforeClose?.agent) {
+    const wcBeforeClose = getPane(id);
+    missionSessionStore.setState(
+      describedBeforeClose.missionId, describedBeforeClose.agent, 'closed',
+      { paneId: id,
+        threadUrl: normalizeThreadUrl(wcBeforeClose?.getURL?.())
+          ?? normalizeThreadUrl(describedBeforeClose.initialUrl) ?? undefined });
+    persistMissionSessions();
+  }
   const view = paneViews.get(id);
   try { if (view) mainWindow?.contentView?.removeChildView(view); } catch {}
   try { if (view && !view.webContents.isDestroyed()) view.webContents.destroy(); } catch {}
@@ -2828,6 +2893,255 @@ function transferBaton(input) {
     });
   }
   return result;
+}
+
+// --- Sessoes paralelas por par (missao, agente) (#629) ---
+function missionSessionsFile() {
+  return path.join(app.getPath('userData'), 'mission-sessions.json');
+}
+
+function loadMissionSessions() {
+  try {
+    const parsed = JSON.parse(readFileSync(missionSessionsFile(), 'utf8'));
+    if (parsed?.schema === MISSION_SESSIONS_SCHEMA) {
+      return createMissionSessionStore(parsed);
+    }
+  } catch {}
+  return createMissionSessionStore();
+}
+
+function persistMissionSessions() {
+  try {
+    atomicJson(missionSessionsFile(), missionSessionStore.snapshot());
+  } catch (error) {
+    emitBridgeEvent({ level: 'error', message: 'Falha ao persistir mission-sessions: ' + error.message });
+  }
+}
+
+// Reconcilia registro x paineis reais: adota painel legado pelo rotulo
+// padrao + perfil canonico, registra par restaurado sem entrada e
+// atualiza URL/estado da thread. Divergencia vira reconciliacao, nunca
+// "done" declarado. Duplicado do mesmo par fica sem adocao e o planner
+// bloqueia com ambiguous_mission_pane.
+function syncMissionSessionsFromPanes() {
+  if (!paneRegistry.list().length) return false;
+  let changed = false;
+  for (const pane of paneRegistry.list()) {
+    let { missionId, agent } = pane;
+    if (!missionId || !agent) {
+      const fromLabel = parseMissionPaneLabel(pane.label);
+      if (!fromLabel || profileForAgent(fromLabel.agent) !== pane.profileId) continue;
+      try {
+        paneRegistry.assignMission(pane.id, fromLabel);
+      } catch {
+        continue;
+      }
+      ({ missionId, agent } = fromLabel);
+      changed = true;
+      emitBridgeEvent({
+        level: 'info',
+        message: `Sessao de missao adotada: ${pane.label} (${pane.id})`,
+      });
+    }
+    const wc = getPane(pane.id);
+    const threadUrl = normalizeThreadUrl(wc?.getURL?.())
+      ?? normalizeThreadUrl(pane.initialUrl);
+    const previous = missionSessionStore.get(missionId, agent);
+    const state = pane.suspended ? 'suspended' : 'active';
+    if (!previous || previous.paneId !== pane.id || previous.state !== state
+        || (isReopenableThreadUrl(threadUrl) && previous.threadUrl !== threadUrl)) {
+      missionSessionStore.register({
+        missionId, agent, profileId: pane.profileId, paneId: pane.id,
+        threadUrl: isReopenableThreadUrl(threadUrl) ? threadUrl : previous?.threadUrl,
+        state, lastUsedAt: previous?.lastUsedAt ?? null,
+      });
+      changed = true;
+    }
+  }
+  const livePaneIds = new Set(paneRegistry.list().map(pane => pane.id));
+  for (const entry of missionSessionStore.list()) {
+    if (entry.paneId && !livePaneIds.has(entry.paneId) && entry.state !== 'closed') {
+      missionSessionStore.setState(entry.missionId, entry.agent, 'closed',
+        { paneId: entry.paneId, lastUsedAt: entry.lastUsedAt });
+      changed = true;
+    }
+  }
+  if (changed) persistMissionSessions();
+  return changed;
+}
+
+function listMissionSessions({ missionId = null, agent = null } = {}) {
+  syncMissionSessionsFromPanes();
+  return missionSessionStore.list({ missionId, agent });
+}
+
+// Entrada do planner: estados reais + guardas que o main conhece.
+// Geracao e sondada de verdade dentro de suspendPane; aqui vai false
+// para o planner nao bloquear todo LRU, e a suspensao recusada volta
+// como erro explicito da abertura (retry inteligente, sem loop).
+function missionPlannerPanes() {
+  const stage = getStageState();
+  const visible = new Set(stage.visibleStageIds ?? []);
+  return listPaneStates().map(pane => ({
+    ...pane,
+    pinned: pane.id === stage.pinnedPaneId,
+    visible: visible.has(pane.id),
+    maximized: pane.id === stage.maximizedPaneId,
+    reconciliationRequired: paneReconciliationRequired(pane.id),
+    loginOpen: [...(paneAuxWindows.get(pane.id) ?? [])]
+      .some(win => win && !win.isDestroyed()),
+    generationActive: false,
+    loading: pane.loading === true,
+  }));
+}
+
+async function openMissionSession(input = {}) {
+  const missionId = normalizeMissionId(input.missionId ?? input.mission);
+  const agent = normalizeAgent(input.agent);
+  if (!missionId) return { ok: false, error: 'invalid_mission_id' };
+  if (!agent) return { ok: false, error: 'invalid_agent' };
+  syncMissionSessionsFromPanes();
+  // Retry inteligente limitado: se a sonda real de suspensao recusar um
+  // candidato (geracao/entrega que o planner nao ve), replanejar
+  // excluindo o recusado, no maximo 3 tentativas. Nunca loop cego.
+  const refusedSuspendPaneIds = [];
+  const suspendedPaneIds = [];
+  let plan = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    plan = planMissionSessionOpen({
+      missionId,
+      agent,
+      profileId: typeof input.profileId === 'string' && input.profileId
+        ? input.profileId : null,
+      panes: missionPlannerPanes(),
+      sessions: missionSessionStore.list(),
+      excludeSuspendPaneIds: refusedSuspendPaneIds,
+    });
+    if (!plan.ok) return { ...plan, suspendedPaneIds, refusedSuspendPaneIds };
+    let refused = null;
+    for (const paneId of plan.suspendPaneIds ?? []) {
+      if (suspendedPaneIds.includes(paneId)) continue;
+      const result = await suspendPane(paneId, { internal: true });
+      if (result.ok) suspendedPaneIds.push(paneId);
+      else { refused = { paneId, error: result.error }; break; }
+    }
+    if (!refused) break;
+    refusedSuspendPaneIds.push(refused.paneId);
+    if (attempt === 2) {
+      return {
+        ok: false, error: 'mission_session_suspend_blocked',
+        missionId, agent, paneId: refused.paneId, reason: refused.error,
+        suspendedPaneIds, refusedSuspendPaneIds,
+        message: `Suspensao recusada apos replanejar: ${refused.paneId}: ${refused.error}`,
+      };
+    }
+  }
+
+  if (plan.evictPaneId) {
+    // Slot liberado fechando painel de missao suspenso; a thread dele
+    // permanece no registro (closeAdditionalPane grava state=closed).
+    const evicted = closeAdditionalPane(plan.evictPaneId);
+    if (!evicted.ok) {
+      return {
+        ok: false, error: 'mission_session_evict_blocked',
+        missionId, agent, paneId: plan.evictPaneId, reason: evicted.error,
+        suspendedPaneIds,
+      };
+    }
+  }
+
+  if (plan.action === 'reuse') {
+    if (plan.adopt) {
+      try {
+        paneRegistry.assignMission(plan.paneId, { missionId, agent });
+      } catch (error) {
+        return { ok: false, error: error.message, missionId, agent, paneId: plan.paneId };
+      }
+    }
+    let wake = false;
+    let wakeMs = null;
+    if (plan.wake) {
+      const wakeStartedAt = Date.now();
+      const prepared = prepareBackgroundPane({ pane: plan.paneId });
+      wakeMs = Date.now() - wakeStartedAt;
+      if (!prepared.ok) {
+        return {
+          ok: false, error: prepared.error ?? 'pane_view_unavailable',
+          missionId, agent, paneId: plan.paneId, suspendedPaneIds,
+        };
+      }
+      wake = true;
+      prepared.restore?.();
+    }
+    paneLastUsedAt.set(plan.paneId, Date.now());
+    const pane = paneRegistry.describe(plan.paneId);
+    const entry = missionSessionStore.touch(missionId, agent, {
+      profileId: plan.profileId, paneId: plan.paneId, state: 'active',
+      threadUrl: normalizeThreadUrl(getPane(plan.paneId)?.getURL?.())
+        ?? normalizeThreadUrl(pane?.initialUrl) ?? undefined,
+    }) ?? missionSessionStore.register({
+      missionId, agent, profileId: plan.profileId, paneId: plan.paneId,
+      state: 'active',
+    });
+    persistMissionSessions();
+    scheduleRuntimeStatePersist();
+    return {
+      ok: true, action: 'reuse', reused: true, wake, wakeMs,
+      missionId, agent, profileId: plan.profileId, label: plan.label,
+      paneId: plan.paneId, threadUrl: entry?.threadUrl ?? null,
+      suspendedPaneIds, evictedPaneId: plan.evictPaneId ?? null,
+    };
+  }
+
+  const created = createAdditionalPane({
+    provider: 'web',
+    profileId: plan.profileId,
+    label: plan.label,
+    url: plan.url,
+    focus: false,
+    missionId,
+    agent,
+  });
+  if (!created.ok) {
+    return { ...created, missionId, agent, suspendedPaneIds };
+  }
+  const paneId = created.pane.id;
+  paneLastUsedAt.set(paneId, Date.now());
+  // Registrar antes de enviar: o dedupe vale mesmo sem URL final ainda.
+  const entry = missionSessionStore.register({
+    missionId, agent, profileId: plan.profileId, paneId,
+    threadUrl: plan.threadUrl, state: 'active',
+    lastUsedAt: new Date().toISOString(),
+  });
+  persistMissionSessions();
+  scheduleRuntimeStatePersist();
+  emitBridgeEvent({
+    level: 'ok',
+    message: `Sessao de missao ${plan.action === 'reopen' ? 'reaberta' : 'criada'}: ${plan.label} (${paneId})`,
+  });
+  return {
+    ok: true, action: plan.action, reused: false, wake: false,
+    missionId, agent, profileId: plan.profileId, label: plan.label,
+    paneId, threadUrl: entry?.threadUrl ?? null,
+    suspendedPaneIds, evictedPaneId: plan.evictPaneId ?? null,
+  };
+}
+
+async function sweepMissionSessions({ dryRun = false } = {}) {
+  syncMissionSessionsFromPanes();
+  const candidates = planIdleSweep({
+    panes: missionPlannerPanes(),
+    sessions: missionSessionStore.list(),
+  });
+  if (dryRun) return { ok: true, dryRun: true, candidates, suspendedPaneIds: [] };
+  const suspendedPaneIds = [];
+  const refused = [];
+  for (const paneId of candidates) {
+    const result = await suspendPane(paneId, { internal: true });
+    if (result.ok) suspendedPaneIds.push(paneId);
+    else refused.push({ paneId, error: result.error });
+  }
+  return { ok: true, dryRun: false, candidates, suspendedPaneIds, refused };
 }
 
 function loadControlSettings() {
@@ -3098,6 +3412,7 @@ app.whenReady().then(() => {
   app.setAccessibilitySupportEnabled(true);
   controlSettings = loadControlSettings();
   batonStore = loadBatonState();
+  missionSessionStore = loadMissionSessions();
   restoredRuntimeState = loadRuntimeState();
   const savedSplit = Number(restoredRuntimeState?.splitRatio);
   if (Number.isFinite(savedSplit)) splitRatio = Math.min(0.72, Math.max(0.28, savedSplit));

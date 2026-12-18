@@ -1207,6 +1207,27 @@
       "authorization": "ephemeral bearer token + instance header",
       "effect": "mutation",
       "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/mission-sessions",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; lists mission -> panes/threads registry per (mission, agent) pair (#629)"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mission-sessions/open",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; idempotent open/reuse/wake of the (mission, agent) thread, never duplicates the pair, measured active-pane ceiling with LRU suspension, no GUI focus change (#629)"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mission-sessions/sweep",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; dryRun lists idle candidates, otherwise suspends idle panes past 30min mission/60min main with dwell and delivery/generation/login guards (#629)"
     }
   ]
 }

@@ -31,6 +31,9 @@ import {
   buildWakeDomClickProbe,
 } from './dom-probes/composer.mjs';
 import { wakeBeforeSend as runWakeBeforeSend } from './wake-before-send.mjs';
+import {
+  buildMissionEnvelope, normalizeAgent, normalizeMissionId,
+} from './mission-sessions.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -68,6 +71,9 @@ export class LocalAgentBridge {
     cancelAgentMission = null,
     getBaton = null,
     transferBaton = null,
+    listMissionSessions = null,
+    openMissionSession = null,
+    sweepMissionSessions = null,
     messageComposerReadyTimeoutMs = 30000,
     messageComposerReadyPollMs = 250,
     messageVerifyAttempts = 100,
@@ -120,6 +126,9 @@ export class LocalAgentBridge {
     this.cancelAgentMission = cancelAgentMission;
     this.getBaton = typeof getBaton === 'function' ? getBaton : null;
     this.transferBaton = typeof transferBaton === 'function' ? transferBaton : null;
+    this.listMissionSessions = typeof listMissionSessions === 'function' ? listMissionSessions : null;
+    this.openMissionSession = typeof openMissionSession === 'function' ? openMissionSession : null;
+    this.sweepMissionSessions = typeof sweepMissionSessions === 'function' ? sweepMissionSessions : null;
     this.messageComposerReadyTimeoutMs = Number.isFinite(messageComposerReadyTimeoutMs)
       ? Math.max(0, Number(messageComposerReadyTimeoutMs))
       : 30000;
@@ -1293,6 +1302,27 @@ export class LocalAgentBridge {
         return json(res, 200, { ok: true, instanceId: this.instanceId, ...stage, panes });
       }
 
+      // Sessoes paralelas por par (missao, agente) (#629): registro
+      // consultavel missao -> paineis/threads, antes de qualquer abertura.
+      if (req.method === 'GET' && requestUrl.pathname === '/v1/mission-sessions') {
+        if (typeof this.listMissionSessions !== 'function') {
+          return json(res, 503, { ok: false, error: 'mission_sessions_unavailable' });
+        }
+        const mission = requestUrl.searchParams.get('mission');
+        const agent = requestUrl.searchParams.get('agent');
+        if (mission && !normalizeMissionId(mission)) {
+          return json(res, 400, { ok: false, error: 'invalid_mission_id' });
+        }
+        if (agent && !normalizeAgent(agent)) {
+          return json(res, 400, { ok: false, error: 'invalid_agent' });
+        }
+        const sessions = this.listMissionSessions({
+          missionId: mission ? normalizeMissionId(mission) : null,
+          agent: agent ? normalizeAgent(agent) : null,
+        });
+        return json(res, 200, { ok: true, instanceId: this.instanceId, sessions });
+      }
+
       // Bastao visivel (#614): consulta do detentor/revisor/aprovador por
       // missao. Sem parametro: lista todos; ?mission=<id>: um so (ou null).
       if (req.method === 'GET' && requestUrl.pathname === '/v1/baton') {
@@ -1451,6 +1481,35 @@ export class LocalAgentBridge {
         const status = result?.ok ? 200
           : result?.error === 'pane_not_found' ? 404 : 409;
         return json(res, status, result ?? { ok: false, error: 'pane_suspend_failed' });
+      }
+
+      // Abertura idempotente da thread do par (missao, agente) (#629):
+      // reusar/acordar suspenso, reabrir pela URL registrada ou criar
+      // muse.ai/thread/new rotulada; nunca duplicar o par. Background,
+      // sem palco nem foco.
+      if (req.method === 'POST' && requestUrl.pathname === '/v1/mission-sessions/open') {
+        if (typeof this.openMissionSession !== 'function') {
+          return json(res, 503, { ok: false, error: 'mission_sessions_unavailable' });
+        }
+        const body = await readJson(req);
+        const result = await this.openMissionSession(body ?? {});
+        const status = result?.ok ? 200
+          : ['ambiguous_mission_pane', 'active_pane_ceiling',
+            'agent_mission_pane_busy', 'pane_limit_reached'].includes(result?.error)
+            ? 409 : 400;
+        return json(res, status, result ?? { ok: false, error: 'mission_session_open_failed' });
+      }
+
+      // Sweep idle/LRU (#629): dryRun lista candidatos; sem dryRun suspende
+      // os ociosos alem do limite (guardas vivem no main/suspendPane).
+      if (req.method === 'POST' && requestUrl.pathname === '/v1/mission-sessions/sweep') {
+        if (typeof this.sweepMissionSessions !== 'function') {
+          return json(res, 503, { ok: false, error: 'mission_sessions_unavailable' });
+        }
+        const body = await readJson(req);
+        const result = await this.sweepMissionSessions({ dryRun: body?.dryRun === true });
+        return json(res, result?.ok ? 200 : 409,
+          result ?? { ok: false, error: 'mission_session_sweep_failed' });
       }
 
       if (req.method === 'GET' && requestUrl.pathname === '/v1/agent-sessions') {
@@ -1634,9 +1693,48 @@ export class LocalAgentBridge {
 
       if (req.method === 'POST' && requestUrl.pathname === '/v1/message') {
         const body = await readJson(req);
+        // Modo missao (#629 fase 3): {missionId, agent} abre/reusa a
+        // thread do par e o envelope carrega missao + thread de origem.
+        let missionInfo = null;
+        let missionMessage = null;
+        if (body?.missionId != null || body?.mission != null) {
+          // Validar antes de abrir/suspender qualquer painel (R1 M2).
+          if (body?.pane != null) {
+            return json(res, 400, { ok: false, error: 'pane_and_mission_conflict' });
+          }
+          if (!messageInput(body)) {
+            return json(res, 400, { ok: false, error: 'valid_message_required' });
+          }
+          if (typeof this.openMissionSession !== 'function') {
+            return json(res, 503, { ok: false, error: 'mission_sessions_unavailable' });
+          }
+          const opened = await this.openMissionSession({
+            missionId: body.missionId ?? body.mission,
+            agent: body.agent,
+            profileId: body.profileId ?? null,
+          });
+          if (!opened?.ok) {
+            const status = ['ambiguous_mission_pane', 'active_pane_ceiling',
+              'agent_mission_pane_busy', 'pane_limit_reached'].includes(opened?.error)
+              ? 409 : 400;
+            return json(res, status, opened ?? { ok: false, error: 'mission_session_open_failed' });
+          }
+          missionInfo = opened;
+          body.pane = opened.paneId;
+          const rawMessage = messageInput(body);
+          if (rawMessage) {
+            missionMessage = buildMissionEnvelope({
+              from: body.from ?? null,
+              missionId: opened.missionId,
+              originThreadUrl: body.originThreadUrl ?? null,
+              originPaneId: body.originPaneId ?? body.originPane ?? null,
+              message: rawMessage,
+            });
+          }
+        }
         const resolved = this.#paneWebContents(body?.pane);
         const pane = resolved.pane;
-        const message = messageInput(body);
+        const message = missionMessage ?? messageInput(body);
         if (!pane) return json(res, 400, { ok: false, error: 'valid_message_target_required' });
         // Painel suspenso/oculto e preparado em background dentro de
         // #sendMessage (#614); nao recusar aqui por wc ainda nulo.
@@ -1654,7 +1752,14 @@ export class LocalAgentBridge {
         }
         const result = await this.#sendMessage(pane, message);
         const status = result.ok ? 200 : result.error === 'rate_limit_hard_block' ? 429 : 422;
-        return json(res, status, result);
+        return json(res, status, missionInfo
+          ? { ...result, mission: {
+            missionId: missionInfo.missionId, agent: missionInfo.agent,
+            paneId: missionInfo.paneId, action: missionInfo.action,
+            reused: missionInfo.action === 'reuse',
+            wake: missionInfo.wake === true, label: missionInfo.label,
+          } }
+          : result);
       }
 
       if (req.method === 'POST' && requestUrl.pathname === '/v1/messages/broadcast') {

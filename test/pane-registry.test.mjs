@@ -68,7 +68,7 @@ test('rejects profile reuse across providers and invalid identity', () => {
 test('snapshot excludes browser objects, content, cookies and credentials', () => {
   const r = registry();
   const d = r.register(pane('chat'));
-  assert.deepEqual(Object.keys(d), ['instanceId', 'id', 'provider', 'profileId', 'label', 'initialUrl', 'suspended', 'available']);
+  assert.deepEqual(Object.keys(d), ['instanceId', 'id', 'provider', 'profileId', 'label', 'initialUrl', 'suspended', 'missionId', 'agent', 'available']);
   assert.equal(JSON.stringify(r.list()).includes('webContents'), false);
 });
 

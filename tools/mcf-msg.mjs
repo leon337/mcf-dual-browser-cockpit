@@ -3,10 +3,18 @@
 //
 // Uso:
 //   mcf-msg list
+//   mcf-msg sessions [--mission N]
 //   mcf-msg send <agente|profileId|pane> "mensagem" [--from Gemini]
-//   mcf-msg read <agente|profileId|pane> [--chars 4000]
-//   mcf-msg recovery <agente|profileId|pane>
+//   mcf-msg send <agente> "mensagem" --mission N [--from Atlas]
+//                [--origin <url-da-thread|paneId>]
+//   mcf-msg read <agente|profileId|pane> [--chars 4000] [--mission N]
+//   mcf-msg recovery <agente|profileId|pane> [--mission N]
 //   mcf-msg status
+//
+// Com --mission N (missao MCF #629): a bridge abre/reusa a thread do par
+// (missao, agente) — acordando painel suspenso — e o envelope carrega
+// missao + thread de origem. Sem --mission e com mais de um painel do
+// mesmo perfil, erro explicito de ambiguidade: nunca adivinhar painel.
 //
 // Fala com a Agent Bridge local (127.0.0.1:47831) usando o token efêmero
 // da instância notebook. É o caminho oficial para Atlas, Gemini (via
@@ -16,18 +24,52 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {
+  AGENT_PROFILES, normalizeMissionId, profileForAgent, resolveAgentPane,
+} from '../src/main/mission-sessions.mjs';
 
 // Identidade do agente é o profileId canônico do painel (missão #614):
 // nome do agente -> profileId. Perfil desconhecido nunca vira Atlas.
-export const AGENTS = {
-  atlas: 'vision-lab-web', sofia: 'muse-leonardo-paulo', emily: 'muse-emily',
-  mestre: 'mestre-mcf', leo: 'leo-mcf', leonardo: 'leonardo-mcf',
-  carlos: 'carlos-mcf', rafael: 'rafael-mcf', renato: 'renato-mcf',
-  chatgpt: 'chat-main', gemini: 'gemini-main',
-};
+export const AGENTS = AGENT_PROFILES;
+export { profileForAgent, resolveAgentPane };
 
-export function profileForAgent(target) {
-  return AGENTS[String(target || '').toLowerCase()] || null;
+const VALUE_FLAGS = new Set(['--from', '--mission', '--origin', '--chars']);
+
+/** Separa flags com valor dos posicionais; flag desconhecida é erro. */
+export function parseArgs(argv) {
+  const positional = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (VALUE_FLAGS.has(arg)) {
+      const value = argv[i + 1];
+      if (value == null || value.startsWith('--')) {
+        throw new Error(`flag ${arg} exige um valor`);
+      }
+      flags[arg.slice(2)] = value;
+      i++;
+    } else if (arg.startsWith('--') && positional.length < 2) {
+      throw new Error(`flag desconhecida: ${arg}`);
+    } else {
+      // Token --algo dentro do texto da mensagem e literal, nao flag.
+      positional.push(arg);
+    }
+  }
+  if (flags.mission != null) {
+    const missionId = normalizeMissionId(flags.mission);
+    if (!missionId) throw new Error(`missão inválida: ${flags.mission} (use --mission N)`);
+    flags.mission = missionId;
+  }
+  return { positional, flags };
+}
+
+export function ambiguousPaneMessage(result) {
+  const lines = (result.candidates ?? []).map(candidate =>
+    `  ${candidate.paneId}\t${candidate.label ?? ''}`
+    + `${candidate.missionId ? `\tmissão #${candidate.missionId}` : ''}`
+    + `${candidate.suspended ? '\tsuspenso' : ''}`);
+  return `${result.message ?? 'painel ambíguo; nunca adivinhar painel'}\n`
+    + `candidatos:\n${lines.join('\n')}`;
 }
 
 let bridge = null;
@@ -53,48 +95,115 @@ async function call(method, p, body) {
   let data; try { data = JSON.parse(text); } catch { data = { raw: text }; }
   return { status: r.status, data };
 }
-async function resolvePane(target) {
-  const profile = profileForAgent(target) || target;
+
+async function listPanes() {
   const { data } = await call('GET', '/v1/panes');
-  const panes = data.panes || data || [];
-  const pane = panes.find(p => p.profileId === profile || p.id === target);
-  if (!pane) throw new Error(`agente/painel não encontrado: ${target}`);
-  return pane;
+  return data.panes || [];
+}
+
+async function resolvePane(target, missionId = null) {
+  const panes = await listPanes();
+  const result = resolveAgentPane({ panes, target, missionId });
+  if (result.ok) return result.pane;
+  if (result.error === 'ambiguous_pane' || result.error === 'ambiguous_mission_pane') {
+    throw new Error(ambiguousPaneMessage(result));
+  }
+  if (result.error === 'mission_pane_not_found') {
+    throw new Error(
+      `sem painel da missão #${missionId} para ${target}; `
+      + 'use send --mission para abrir/reusar a thread do par');
+  }
+  throw new Error(`agente/painel não encontrado: ${target}`);
 }
 
 async function main() {
-  const [cmd, target, ...rest] = process.argv.slice(2);
+  const [cmd, ...argv] = process.argv.slice(2);
   try {
+    const { positional, flags } = parseArgs(argv);
+    const [target, ...messageParts] = positional;
     if (cmd === 'status') {
       console.log(JSON.stringify((await call('GET', '/health')).data, null, 2));
     } else if (cmd === 'list') {
-      const { data } = await call('GET', '/v1/panes');
-      for (const p of data.panes || []) {
-        console.log(`${p.profileId}\t${p.id}\t${p.suspended ? 'suspenso' : 'ativo'}`);
+      for (const p of await listPanes()) {
+        console.log(`${p.profileId}\t${p.id}\t${p.suspended ? 'suspenso' : 'ativo'}`
+          + `${p.missionId ? `\tmissão #${p.missionId}` : ''}\t${p.label ?? ''}`);
       }
+    } else if (cmd === 'sessions') {
+      const query = flags.mission ? `?mission=${flags.mission}` : '';
+      const { status, data } = await call('GET', `/v1/mission-sessions${query}`);
+      console.log(JSON.stringify({ http: status, ...data }, null, 2));
+      process.exit(data.ok ? 0 : 2);
     } else if (cmd === 'send') {
-      const fromIdx = rest.indexOf('--from');
-      const from = fromIdx >= 0 ? rest[fromIdx + 1] : null;
-      const message = rest.filter((_, i) => fromIdx < 0 || (i !== fromIdx && i !== fromIdx + 1)).join(' ');
+      const message = messageParts.join(' ');
+      if (!target) throw new Error('uso: mcf-msg send <agente> "mensagem" [--mission N]');
       if (!message) throw new Error('mensagem vazia');
+      if (flags.mission) {
+        // A bridge abre/reusa a thread do par e monta o envelope (#629).
+        const agent = profileForAgent(target) ? target.toLowerCase() : null;
+        if (!agent) {
+          throw new Error(
+            `--mission exige nome de agente conhecido (recebido: ${target}); `
+            + 'identidade é o perfil canônico do agente');
+        }
+        const origin = flags.origin ?? null;
+        if (origin && origin.includes('://')
+            && !origin.startsWith('https://muse.ai/thread/')) {
+          throw new Error(
+            `--origin deve ser URL de thread muse.ai ou paneId (recebido: ${origin})`);
+        }
+        const { status, data } = await call('POST', '/v1/message', {
+          missionId: flags.mission,
+          agent,
+          profileId: profileForAgent(agent),
+          from: flags.from ?? null,
+          originThreadUrl: origin && origin.startsWith('https://') ? origin : null,
+          originPaneId: origin && !origin.startsWith('https://') ? origin : null,
+          message,
+        });
+        console.log(JSON.stringify({ http: status, ...data }, null, 2));
+        process.exit(data.ok ? 0 : 2);
+      }
       const pane = await resolvePane(target);
+      const from = flags.from ?? null;
       const final = from && !message.startsWith(`[${from}`) ? `[${from} · MCF Multichat] ${message}` : message;
       const { status, data } = await call('POST', '/v1/message', { pane: pane.id, message: final });
       console.log(JSON.stringify({ http: status, ...data }, null, 2));
       process.exit(data.ok ? 0 : 2);
-    } else if (cmd === 'read') {
-      const charsIdx = rest.indexOf('--chars');
-      const chars = charsIdx >= 0 ? Number(rest[charsIdx + 1]) : 4000;
-      const pane = await resolvePane(target);
+    } else if (cmd === 'read' || cmd === 'recovery') {
+      // Com --mission, abrir/reusar pelo planner antes de acordar o
+      // painel para leitura: tetos valem tambem na leitura (R1 M5).
+      let missionPaneId = null;
+      if (flags.mission && profileForAgent(target)) {
+        const { data } = await call('POST', '/v1/mission-sessions/open', {
+          missionId: flags.mission,
+          agent: target.toLowerCase(),
+          profileId: profileForAgent(target),
+        });
+        if (!data.ok) {
+          throw new Error(`abertura da sessão da missão #${flags.mission} `
+            + `recusada: ${data.error}${data.message ? ` — ${data.message}` : ''}`);
+        }
+        missionPaneId = data.paneId;
+      }
+      if (cmd === 'read') {
+      const chars = flags.chars ? Number(flags.chars) : 4000;
+      const pane = missionPaneId
+        ? { id: missionPaneId }
+        : await resolvePane(target, flags.mission ?? null);
       const { data } = await call('GET', `/v1/text?pane=${encodeURIComponent(pane.id)}`);
       const text = data.page?.text || data.text || '';
       console.log(text.slice(-chars));
-    } else if (cmd === 'recovery') {
-      const pane = await resolvePane(target);
+      } else {
+      const pane = missionPaneId
+        ? { id: missionPaneId }
+        : await resolvePane(target, flags.mission ?? null);
       const { data } = await call('GET', `/v1/message-recovery?pane=${encodeURIComponent(pane.id)}`);
       console.log(JSON.stringify(data, null, 2));
+      }
     } else {
-      console.error('uso: mcf-msg list|status|send <agente> "msg" [--from X]|read <agente>|recovery <agente>');
+      console.error('uso: mcf-msg list|sessions [--mission N]|status'
+        + '|send <agente> "msg" [--from X] [--mission N] [--origin URL|pane]'
+        + '|read <agente> [--mission N]|recovery <agente> [--mission N]');
       process.exit(1);
     }
   } catch (e) {
