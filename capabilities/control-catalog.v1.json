@@ -1228,6 +1228,13 @@
       "authorization": "ephemeral bearer token + instance header",
       "effect": "mutation",
       "constraints": "requires unpaused + instance gates; dryRun lists idle candidates, otherwise suspends idle panes past 30min mission/60min main with dwell and delivery/generation/login guards (#629)"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/message-ack",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only, outside mutation queue; consultable mission ack status by ackMarker or pane, reconciles late ack on read (#629)"
     }
   ]
 }

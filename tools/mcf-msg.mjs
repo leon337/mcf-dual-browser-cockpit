@@ -9,6 +9,7 @@
 //                [--origin <url-da-thread|paneId>]
 //   mcf-msg read <agente|profileId|pane> [--chars 4000] [--mission N]
 //   mcf-msg recovery <agente|profileId|pane> [--mission N]
+//   mcf-msg ack <OK-<missao>-<AGENTE>-<hex>|agente|pane>
 //   mcf-msg status
 //
 // Com --mission N (missao MCF #629): a bridge abre/reusa a thread do par
@@ -81,6 +82,12 @@ export function ambiguousPaneMessage(result) {
     + `candidatos:\n${lines.join('\n')}`;
 }
 
+// Timeouts compativeis com a janela de ack da bridge (#629): ack de
+// missao pode levar 120s (fora da fila); cliente com 30s nunca via
+// accepted=true. Envio espera 180s; demais chamadas, 30s.
+export const CALL_TIMEOUT_MS = 30000;
+export const SEND_TIMEOUT_MS = 180000;
+
 let bridge = null;
 function loadBridge() {
   if (!bridge) {
@@ -96,9 +103,10 @@ function loadBridge() {
   return bridge;
 }
 
-async function call(method, p, body) {
+async function call(method, p, body, timeoutMs = CALL_TIMEOUT_MS) {
   const { base, headers } = loadBridge();
   const r = await fetch(base + p, { method, headers,
+    signal: AbortSignal.timeout(timeoutMs),
     body: body ? JSON.stringify(body) : undefined });
   const text = await r.text();
   let data; try { data = JSON.parse(text); } catch { data = { raw: text }; }
@@ -168,16 +176,24 @@ async function main() {
           originThreadUrl: origin && origin.startsWith('https://') ? origin : null,
           originPaneId: origin && !origin.startsWith('https://') ? origin : null,
           message,
-        });
+        }, SEND_TIMEOUT_MS);
         console.log(JSON.stringify({ http: status, ...data }, null, 2));
         process.exit(data.ok ? 0 : 2);
       }
       const pane = await resolvePane(target);
       const from = flags.from ?? null;
       const final = from && !message.startsWith(`[${from}`) ? `[${from} · MCF Multichat] ${message}` : message;
-      const { status, data } = await call('POST', '/v1/message', { pane: pane.id, message: final });
+      const { status, data } = await call('POST', '/v1/message', { pane: pane.id, message: final }, SEND_TIMEOUT_MS);
       console.log(JSON.stringify({ http: status, ...data }, null, 2));
       process.exit(data.ok ? 0 : 2);
+    } else if (cmd === 'ack') {
+      if (!target) throw new Error('uso: mcf-msg ack <ackMarker|agente|pane>');
+      const query = target.startsWith('OK-')
+        ? `ackMarker=${encodeURIComponent(target)}`
+        : `pane=${encodeURIComponent((await resolvePane(target)).id)}`;
+      const { status, data } = await call('GET', `/v1/message-ack?${query}`);
+      console.log(JSON.stringify({ http: status, ...data }, null, 2));
+      process.exit(data.ok && data.accepted ? 0 : 2);
     } else if (cmd === 'read' || cmd === 'recovery') {
       // Com --mission, abrir/reusar pelo planner antes de acordar o
       // painel para leitura: tetos valem tambem na leitura (R1 M5).
@@ -212,7 +228,7 @@ async function main() {
     } else {
       console.error('uso: mcf-msg list|sessions [--mission N]|status'
         + '|send <agente> "msg" [--from X] [--mission N] [--origin URL|pane]'
-        + '|read <agente> [--mission N]|recovery <agente> [--mission N]');
+        + '|read <agente> [--mission N]|recovery <agente> [--mission N]|ack <ackMarker|agente>');
       process.exit(1);
     }
   } catch (e) {

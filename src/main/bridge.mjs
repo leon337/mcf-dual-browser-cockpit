@@ -152,6 +152,11 @@ export class LocalAgentBridge {
       : (wakeBeforeSend && typeof wakeBeforeSend === 'object' ? wakeBeforeSend : {});
     this.generationStalls = new GenerationStallTracker();
     this.uncertainMessageSends = new Map();
+    // Registro consultavel de ack de missao (#629): ackMarker ->
+    // {pane, deliveryConfirmed, accepted, status}. Sobrevive a
+    // reconciliacao (que apaga o pendente) para quem chama poder
+    // confirmar accepted=true depois, via GET /v1/message-ack.
+    this.messageAcks = new Map();
     // Ultima atividade confirmada por painel, para o wake-before-send
     // reconhecer painel ja acordado/recem-usado e nao atrasar a toa.
     this.paneLastActivityAt = new Map();
@@ -176,6 +181,8 @@ export class LocalAgentBridge {
       paused: this.paused,
       busy: this.busy,
       queueDepth: this.mutationQueue.length,
+      pendingAcks: [...this.messageAcks.values()]
+        .filter(entry => entry.status === 'pending').length,
       currentMutation: this.currentMutation,
       host: '127.0.0.1',
       port: this.port,
@@ -286,9 +293,12 @@ export class LocalAgentBridge {
   async #startServer(preferredPort) {
     this.token = randomBytes(24).toString('base64url');
     const server = this.createServer((req, res) => this.#handle(req, res));
-    server.requestTimeout = 15000;
+    // Ack de missao pode esperar 120s fora da fila (#629): timeouts de
+    // socket/request menores que isso destruiam a resposta antes de
+    // accepted=true chegar a quem chamou (cliente via timeout ~30s).
+    server.requestTimeout = 240000;
     server.headersTimeout = 10000;
-    server.setTimeout(30000, socket => socket.destroy());
+    server.setTimeout(240000, socket => socket.destroy());
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(preferredPort, '127.0.0.1', () => resolve());
@@ -544,6 +554,42 @@ export class LocalAgentBridge {
     };
   }
 
+  #recordMessageAck(pane, ackMarker, patch = {}) {
+    if (!ackMarker) return null;
+    const previous = this.messageAcks.get(ackMarker) ?? {
+      pane, ackMarker, domPresent: true, deliveryConfirmed: true,
+      accepted: false, status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    const entry = { ...previous, ...patch, pane, ackMarker,
+      updatedAt: new Date().toISOString() };
+    entry.accepted = entry.status === 'accepted';
+    this.messageAcks.delete(ackMarker);
+    this.messageAcks.set(ackMarker, entry);
+    while (this.messageAcks.size > 200) {
+      this.messageAcks.delete(this.messageAcks.keys().next().value);
+    }
+    return entry;
+  }
+
+  // Status consultavel do ack (#629): por ackMarker ou ultimo do painel.
+  // Se pendente, reconcilia na hora (leitura, fora da fila de mutacoes).
+  async getMessageAckStatus({ ackMarker = null, pane = null } = {}) {
+    let entry = ackMarker ? this.messageAcks.get(ackMarker) : null;
+    if (!entry && pane) {
+      entry = [...this.messageAcks.values()].reverse()
+        .find(candidate => candidate.pane === pane) ?? null;
+    }
+    if (!entry) return { ok: false, error: 'message_ack_not_found' };
+    if (entry.status !== 'accepted') {
+      const { wc } = this.#paneWebContents(entry.pane);
+      await this.#reconcilePendingMessage(entry.pane, wc).catch(() => null);
+      entry = this.messageAcks.get(entry.ackMarker) ?? entry;
+    }
+    return { ok: true, ...entry,
+      ackStatusUrl: `/v1/message-ack?ackMarker=${encodeURIComponent(entry.ackMarker)}` };
+  }
+
   async #reconcilePendingMessage(pane, wc) {
     const pending = this.uncertainMessageSends.get(pane);
     if (!pending) return { pending: false };
@@ -600,6 +646,10 @@ export class LocalAgentBridge {
     };
     if (probe?.deliveryConfirmed && (!pending.ackMarker || probe?.ackPresent)) {
       this.uncertainMessageSends.delete(pane);
+      if (pending.ackMarker) {
+        this.#recordMessageAck(pane, pending.ackMarker,
+          { status: 'accepted', acceptanceEvidence: 'ack_marker' });
+      }
       return { pending: false, confirmed: true, recovered: true, ...states };
     }
     return { pending: true, confirmed: false, ...states };
@@ -623,8 +673,13 @@ export class LocalAgentBridge {
     const { pane, wc } = this.#paneWebContents(target);
     if (!pane) return { ok: false, error: 'message_target_unavailable' };
     const state = await this.#reconcilePendingMessage(pane, wc);
+    const ack = state.ackMarker
+      ? this.messageAcks.get(state.ackMarker) : null;
     return {
       ok: true, pane, ...state,
+      ...(ack ? { ackStatus: ack.status,
+        accepted: ack.accepted === true || state.accepted === true,
+        ackStatusUrl: `/v1/message-ack?ackMarker=${encodeURIComponent(ack.ackMarker)}` } : {}),
       retrySafe: !state.pending && !state.confirmed,
       recoveryRequired: Boolean(state.pending),
     };
@@ -1021,11 +1076,32 @@ export class LocalAgentBridge {
 
     let verification = null;
     const verifyStartedAt = Date.now();
+    // #629: ao confirmar entrega, registra ack pendente (bloqueia
+    // reenvio no mesmo painel), agenda reconciliador assincrono e
+    // libera a fila global de mutacoes; a espera do ack continua
+    // fora da fila, sem travar envios para outros paineis.
+    let deliveryNotified = false;
+    const notifyDeliveryConfirmed = (current) => {
+      if (deliveryNotified || !requireAck || !ackMarker) return;
+      deliveryNotified = true;
+      this.#recordMessageAck(pane, ackMarker, {
+        status: current?.ackPresent ? 'accepted' : 'pending',
+        ...(current?.ackPresent ? { acceptanceEvidence: 'ack_marker' } : {}),
+      });
+      if (!current?.ackPresent) {
+        this.uncertainMessageSends.set(pane, {
+          message, baseline: prepared.baseline,
+          observedAt: Date.now(), ackMarker,
+        });
+        this.#scheduleAutoReconcile(pane, wc);
+      }
+      try { options?.onDeliveryConfirmed?.({ pane, ackMarker }); } catch {}
+    };
     // Web panes (Muse) navigate/render the new turn slower than the old
     // 20x150ms window; success breaks out early, so wait as long as Gemini.
     // Janela padrao 100x150ms = 15s: alem disso e "sempre enviando" e o
     // resultado traz diagnostico do estado real, sem reenviar (#614).
-    for (let attempt = 0; attempt < this.messageVerifyAttempts; attempt += 1) {
+    for (let attempt = 0; ; attempt += 1) {
       await new Promise(resolve => setTimeout(resolve, this.messageVerifyPollMs));
       verification = await wc.executeJavaScript(`(() => {
         const baselineUrl = ${JSON.stringify(baselineUrl)};
@@ -1114,28 +1190,30 @@ export class LocalAgentBridge {
         };
       })()`, true).catch(() => null);
       // P0 #629: bolha "Ainda enviando" nunca encerra como sucesso;
-      // relay de missao so encerra com ack aceito. A janela de ack
-      // estende a verificacao alem da janela de entrega.
-      if (verification?.deliveryConfirmed
-          && (!requireAck || verification?.ackPresent)) break;
-      if (verification?.deliveryConfirmed && requireAck
-          && attempt >= this.messageVerifyAttempts - 1
-          && Date.now() - verifyStartedAt < this.missionAckTimeoutMs) {
+      // P0 #629: bolha em envio nunca encerra como sucesso;
+      // relay de missao so encerra com ack aceito. Entrega confirmada
+      // libera a fila (notifyDeliveryConfirmed); a janela de ack
+      // continua fora dela ate missionAckTimeoutMs.
+      if (verification?.deliveryConfirmed) {
+        notifyDeliveryConfirmed(verification);
+        if (!requireAck || verification?.ackPresent) break;
+        if (Date.now() - verifyStartedAt >= this.missionAckTimeoutMs) break;
         await new Promise(resolve => setTimeout(resolve, this.missionAckPollMs));
-        attempt -= 1;
+        continue;
       }
+      if (attempt >= this.messageVerifyAttempts - 1) break;
     }
 
     if (verification?.deliveryConfirmed && requireAck && !verification?.ackPresent) {
-      this.uncertainMessageSends.set(pane, {
-        message, baseline: prepared.baseline, observedAt: Date.now(), ackMarker,
-      });
-      this.#scheduleAutoReconcile(pane, wc);
+      // Pendente ja registrado em notifyDeliveryConfirmed; ack tardio
+      // e capturado pelo reconciliador e fica consultavel no registro.
+      this.#recordMessageAck(pane, ackMarker, { status: 'timeout' });
       return {
         ok: false, pane, error: 'mission_ack_not_received',
         retrySafe: false, recoveryRequired: true, resent: false,
         domPresent: true, deliveryConfirmed: true, accepted: false,
         sendingStatus: false, ackMarker, wake,
+        ackStatusUrl: `/v1/message-ack?ackMarker=${encodeURIComponent(ackMarker)}`,
         diagnosis: {
           stuckSending: false, messagePresentInPane: true,
           pendingReconciliation: true, autoReconcileScheduled: true,
@@ -1227,6 +1305,15 @@ export class LocalAgentBridge {
       }
     }
 
+    if (requireAck && ackMarker) {
+      if (this.uncertainMessageSends.get(pane)?.ackMarker === ackMarker) {
+        this.uncertainMessageSends.delete(pane);
+      }
+      this.#recordMessageAck(pane, ackMarker, {
+        status: 'accepted',
+        acceptanceEvidence: verification.acceptanceEvidence ?? 'ack_marker',
+      });
+    }
     this.paneLastActivityAt.set(pane, Date.now());
     this.onEvent({ level: 'ok', message: 'Bridge enviou mensagem confirmada para ' + pane + '.' });
     return {
@@ -1239,6 +1326,7 @@ export class LocalAgentBridge {
       acceptanceEvidence: verification.acceptanceEvidence ?? null,
       sendingStatus: false,
       ackMarker,
+      ...(ackMarker ? { ackStatusUrl: `/v1/message-ack?ackMarker=${encodeURIComponent(ackMarker)}` } : {}),
       wake,
       backgroundPrepared: backgroundPrepared ? {
         wasSuspended: backgroundPrepared.wasSuspended === true,
@@ -1405,6 +1493,16 @@ export class LocalAgentBridge {
         return json(res, 200, { ok: true, instanceId: this.instanceId, ...stage, panes });
       }
 
+      // Ack de missao consultavel (#629): leitura fora da fila; quem
+      // chamou confirma accepted=true mesmo se a espera original caiu.
+      if (req.method === 'GET' && requestUrl.pathname === '/v1/message-ack') {
+        const result = await this.getMessageAckStatus({
+          ackMarker: requestUrl.searchParams.get('ackMarker'),
+          pane: requestUrl.searchParams.get('pane'),
+        });
+        return json(res, result.ok ? 200 : 404, result);
+      }
+
       // Sessoes paralelas por par (missao, agente) (#629): registro
       // consultavel missao -> paineis/threads, antes de qualquer abertura.
       if (req.method === 'GET' && requestUrl.pathname === '/v1/mission-sessions') {
@@ -1487,11 +1585,22 @@ export class LocalAgentBridge {
       if (req.method === 'POST') {
         if (this.paused) return json(res, 423, { ok: false, error: 'automation_paused' });
 
-        const previousSocketTimeout = req.socket?.timeout ?? 30000;
-        if (req.socket && !req.socket.destroyed) req.socket.setTimeout(0);
+        // Socket sem timeout durante todo o POST (#629): espera de ack
+        // fora da fila pode durar 120s; restaurar 30s destruia a
+        // resposta antes de accepted=true. Restaura ao terminar.
+        const previousSocketTimeout = req.socket?.timeout ?? 240000;
+        if (req.socket && !req.socket.destroyed) {
+          req.socket.setTimeout(0);
+          const restoreSocketTimeout = () => {
+            if (!req.socket.destroyed) {
+              req.socket.setTimeout(previousSocketTimeout);
+            }
+          };
+          res.once('finish', restoreSocketTimeout);
+          res.once('close', restoreSocketTimeout);
+        }
         releaseMutation = await this.#acquireMutation(
           req, res, requestUrl.pathname);
-        if (req.socket && !req.socket.destroyed) req.socket.setTimeout(previousSocketTimeout);
 
         if (!releaseMutation) return;
         if (releaseMutation === 'mutation_queue_timeout') {
@@ -1865,6 +1974,14 @@ export class LocalAgentBridge {
         }
         const result = await this.#sendMessage(pane, message, {
           requireAck: Boolean(missionAckMarker), ackMarker: missionAckMarker,
+          // Fila global liberada no deliveryConfirmed (#629); a
+          // espera do ack segue fora dela e esta resposta ainda
+          // entrega accepted=true a quem chamou.
+          onDeliveryConfirmed: () => {
+            const release = releaseMutation;
+            releaseMutation = null;
+            release?.();
+          },
         });
         const status = result.ok ? 200 : result.error === 'rate_limit_hard_block' ? 429 : 422;
         return json(res, status, missionInfo
