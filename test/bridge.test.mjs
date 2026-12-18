@@ -25,7 +25,7 @@ function createPendingListenServerFactory() {
 test('Bridge stop waits for pending listen and closes the newly bound server', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mcf-bridge-start-stop-race-'));
   const pending = createPendingListenServerFactory(); let createServerCalls = 0;
-  const bridge = new LocalAgentBridge({ getWorkspaceWebContents: () => null, captureDir: dir, instanceId: 'startup-race-test', createServer: () => { createServerCalls += 1; return pending.createServer(); } });
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false, getWorkspaceWebContents: () => null, captureDir: dir, instanceId: 'startup-race-test', createServer: () => { createServerCalls += 1; return pending.createServer(); } });
   try {
     const starting = bridge.start(0); assert.equal(pending.server.listenCalls, 1); assert.equal(bridge.server, null);
     let stopFinished = false; const stopping = bridge.stop().then(state => { stopFinished = true; return state; });
@@ -40,7 +40,7 @@ test('Bridge stop waits for pending listen and closes the newly bound server', a
 test('concurrent Bridge starts share one pending listener', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mcf-bridge-single-start-'));
   const pending = createPendingListenServerFactory(); let createServerCalls = 0;
-  const bridge = new LocalAgentBridge({ getWorkspaceWebContents: () => null, captureDir: dir, instanceId: 'startup-single-flight-test', createServer: () => { createServerCalls += 1; return pending.createServer(); } });
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false, getWorkspaceWebContents: () => null, captureDir: dir, instanceId: 'startup-single-flight-test', createServer: () => { createServerCalls += 1; return pending.createServer(); } });
   try {
     const first = bridge.start(0); const second = bridge.start(0); assert.equal(createServerCalls, 1); assert.equal(pending.server.listenCalls, 1);
     pending.completeListen(); const [a, b] = await Promise.all([first, second]);
@@ -51,7 +51,7 @@ test('concurrent Bridge starts share one pending listener', async () => {
 test('Bridge toggle during startup drains the pending listener and ends disabled', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mcf-bridge-toggle-race-'));
   const pending = createPendingListenServerFactory();
-  const bridge = new LocalAgentBridge({ getWorkspaceWebContents: () => null, captureDir: dir, instanceId: 'startup-toggle-test', createServer: pending.createServer });
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false, getWorkspaceWebContents: () => null, captureDir: dir, instanceId: 'startup-toggle-test', createServer: pending.createServer });
   try {
     const starting = bridge.start(0);
     const toggling = bridge.toggle();
@@ -104,7 +104,7 @@ test('HTTP bridge security and concurrency', async t => {
     loadURL: async () => { calls++; await new Promise(resolve => { release = resolve; }); },
     executeJavaScript: async script => { lastScript = script; return {}; },
   };
-  const bridge = new LocalAgentBridge({ getWorkspaceWebContents: () => wc, captureDir: dir, uploadDir: approved, instanceId: 'test' });
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false, getWorkspaceWebContents: () => wc, captureDir: dir, uploadDir: approved, instanceId: 'test' });
   await bridge.start(0);
   t.after(async () => { release?.(); await bridge.stop(); rmSync(dir, {recursive:true}); });
   const url = `http://127.0.0.1:${bridge.port}`;
@@ -184,12 +184,12 @@ test('HTTP bridge mutation queues remain isolated across instances', async t => 
     },
   };
 
-  const bridgeA = new LocalAgentBridge({
+  const bridgeA = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => wcA,
     captureDir: dirA,
     instanceId: 'instance-a',
   });
-  const bridgeB = new LocalAgentBridge({
+  const bridgeB = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => wcB,
     captureDir: dirB,
     instanceId: 'instance-b',
@@ -261,7 +261,7 @@ test('message API targets chat and workspace without system input and broadcasts
             ok: true,
             composerCleared: true,
             conversationAdvanced: true,
-            sent: true,
+            sent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false,
             messageMatchesLastUserTurn: true,
             url: 'https://chatgpt.com/c/test-' + pane,
             userMessageCount: 2,
@@ -291,7 +291,7 @@ test('message API targets chat and workspace without system input and broadcasts
     workspace: fakeWebContents('workspace'),
   };
 
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => panes.workspace,
     getPaneWebContents: pane => panes[pane] ?? null,
     captureDir: dir,
@@ -350,7 +350,7 @@ test('message API targets chat and workspace without system input and broadcasts
     if (script.includes('MCF_MESSAGE_COMPOSER_READINESS')) {
       return {
         ok: true,
-        composerPresent: true,
+        composerPresent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false,
         composerEditable: true,
         generationActive: false,
       };
@@ -379,7 +379,7 @@ test('message transport waits for active generation before touching the composer
         if (readinessCalls === 1) {
           return {
             ok: false,
-            composerPresent: true,
+            composerPresent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false,
             composerEditable: true,
             generationActive: true,
             stopControl: { testId: 'stop-button' },
@@ -387,7 +387,7 @@ test('message transport waits for active generation before touching the composer
         }
         return {
           ok: true,
-          composerPresent: true,
+          composerPresent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false,
           composerEditable: true,
           generationActive: false,
           stopControl: null,
@@ -407,7 +407,7 @@ test('message transport waits for active generation before touching the composer
       if (script.includes('MCF_MESSAGE_INSERT_VERIFICATION')) {
         return {
           ok: true,
-          composerPresent: true,
+          composerPresent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false,
           actualLength: 15,
           expectedLength: 15,
         };
@@ -421,7 +421,7 @@ test('message transport waits for active generation before touching the composer
           ok: true,
           composerCleared: true,
           conversationAdvanced: true,
-          sent: true,
+          sent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false,
           messageMatchesLastUserTurn: true,
           url: 'https://chatgpt.com/c/active-generation',
           userMessageCount: 2,
@@ -446,7 +446,7 @@ test('message transport waits for active generation before touching the composer
     },
   };
 
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => wc,
     getPaneWebContents: () => wc,
     captureDir: os.tmpdir(),
@@ -473,7 +473,7 @@ test('message transport fails closed when generation never becomes idle', async 
       if (script.includes('MCF_MESSAGE_COMPOSER_READINESS')) {
         return {
           ok: false,
-          composerPresent: true,
+          composerPresent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false,
           composerEditable: true,
           generationActive: true,
           stopControl: {
@@ -488,7 +488,7 @@ test('message transport fails closed when generation never becomes idle', async 
     insertText: async () => { insertCalls += 1; },
   };
 
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => wc,
     getPaneWebContents: () => wc,
     captureDir: os.tmpdir(),
@@ -516,7 +516,7 @@ test('message transport does not submit when native insertion is not observed', 
       if (script.includes('MCF_MESSAGE_COMPOSER_READINESS')) {
         return {
           ok: true,
-          composerPresent: true,
+          composerPresent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false,
           composerEditable: true,
           generationActive: false,
         };
@@ -535,7 +535,7 @@ test('message transport does not submit when native insertion is not observed', 
       if (script.includes('MCF_MESSAGE_INSERT_VERIFICATION')) {
         return {
           ok: false,
-          composerPresent: true,
+          composerPresent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false,
           actualLength: 0,
           expectedLength: 18,
         };
@@ -549,7 +549,7 @@ test('message transport does not submit when native insertion is not observed', 
     insertText: async () => { insertCalls += 1; },
   };
 
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => wc,
     getPaneWebContents: () => wc,
     captureDir: os.tmpdir(),
@@ -583,7 +583,7 @@ test('CR-01: unconfirmed delivery after one submit never resubmits or clicks Sto
       if (script.includes('MCF_MESSAGE_COMPOSER_READINESS')) {
         return {
           ok: true,
-          composerPresent: true,
+          composerPresent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false,
           composerEditable: true,
           generationActive: false,
           stopControl: null,
@@ -603,7 +603,7 @@ test('CR-01: unconfirmed delivery after one submit never resubmits or clicks Sto
       if (script.includes('MCF_MESSAGE_INSERT_VERIFICATION')) {
         return {
           ok: true,
-          composerPresent: true,
+          composerPresent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false,
           actualLength: 12,
           expectedLength: 12,
         };
@@ -643,7 +643,7 @@ test('CR-01: unconfirmed delivery after one submit never resubmits or clicks Sto
     insertText: async () => { insertCalls += 1; },
   };
 
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => wc,
     getPaneWebContents: () => wc,
     captureDir: os.tmpdir(),
@@ -680,7 +680,7 @@ test('CR-14: Stop appearing after insert blocks submit without clicking it', asy
       if (script.includes('MCF_MESSAGE_COMPOSER_READINESS')) {
         return {
           ok: true,
-          composerPresent: true,
+          composerPresent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false,
           composerEditable: true,
           generationActive: false,
           stopControl: null,
@@ -700,7 +700,7 @@ test('CR-14: Stop appearing after insert blocks submit without clicking it', asy
       if (script.includes('MCF_MESSAGE_INSERT_VERIFICATION')) {
         return {
           ok: true,
-          composerPresent: true,
+          composerPresent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false,
           actualLength: 12,
           expectedLength: 12,
         };
@@ -728,7 +728,7 @@ test('CR-14: Stop appearing after insert blocks submit without clicking it', asy
     insertText: async () => { insertCalls += 1; },
   };
 
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => wc,
     getPaneWebContents: () => wc,
     captureDir: os.tmpdir(),
@@ -760,7 +760,7 @@ test('CR-15: present but non-editable composer blocks insert and submit', async 
         readinessCalls += 1;
         return {
           ok: false,
-          composerPresent: true,
+          composerPresent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false,
           composerEditable: false,
           generationActive: false,
           stopControl: null,
@@ -772,7 +772,7 @@ test('CR-15: present but non-editable composer blocks insert and submit', async 
     insertText: async () => { insertCalls += 1; },
   };
 
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => wc,
     getPaneWebContents: () => wc,
     captureDir: os.tmpdir(),
@@ -840,7 +840,7 @@ test('browser automation routes target chat or workspace explicitly', async t =>
     workspace: fakeWebContents('workspace'),
   };
 
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => panes.workspace,
     getPaneWebContents: pane => panes[pane] ?? null,
     captureDir: dir,
@@ -897,7 +897,7 @@ test('browser automation routes target chat or workspace explicitly', async t =>
 test('identity runtime endpoints expose agents, bootstrap, missions and receipts', async t => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mcf-identity-api-'));
   const calls = [];
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => ({
       isDestroyed: () => false,
       getURL: () => 'https://workspace.test/',
@@ -1036,7 +1036,7 @@ test('message delivery requires conversation advancement and cleans residual dra
     },
   };
 
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => wc,
     getPaneWebContents: pane => pane === 'chat' ? wc : null,
     captureDir: dir,
@@ -1089,7 +1089,7 @@ test('message delivery requires conversation advancement and cleans residual dra
         ok: true,
         composerCleared: true,
         conversationAdvanced: true,
-        sent: true,
+        sent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false,
         messageMatchesLastUserTurn: true,
         url,
         userMessageCount,
@@ -1153,7 +1153,7 @@ test('post-send stabilization cleans only automation residuals and preserves unk
           ok: true,
           composerCleared: true,
           conversationAdvanced: true,
-          sent: true,
+          sent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false,
           messageMatchesLastUserTurn: true,
           url,
           userMessageCount: 2,
@@ -1185,7 +1185,7 @@ test('post-send stabilization cleans only automation residuals and preserves unk
     },
   };
 
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => wc,
     getPaneWebContents: pane => pane === 'chat' ? wc : null,
     captureDir: dir,
@@ -1214,7 +1214,7 @@ test('post-send stabilization cleans only automation residuals and preserves unk
 
 test('mission endpoint returns 503 while agent runtime startup recovery is incomplete', async t => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'mcf-runtime-startup-gate-'));
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => ({
       isDestroyed: () => false,
       getURL: () => 'https://workspace.test/',
@@ -1273,7 +1273,7 @@ test('recovery checkpoint gates messages and exposes reconcile/cancel lifecycle 
       blockers: blocked ? [{ envelopeId: 'env-recovery', pane: 'chat', state: 'UNVERIFIED' }] : [],
     };
   };
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => wc,
     getPaneWebContents: () => wc,
     captureDir: dir,
@@ -1392,7 +1392,7 @@ test('multi-chat bridge discovers dynamic panes and validates generic chat targe
     { id: 'workspace', provider: 'gemini', profileId: 'gemini-main', label: 'Gemini principal' },
     { id: 'pane-abc123', provider: 'chatgpt', profileId: 'chat-main', label: 'ChatGPT secundário' },
   ];
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => contents.workspace,
     getPaneWebContents: id => contents[id] || null,
     getPaneProvider: id => inventory.find(pane => pane.id === id)?.provider || null,
@@ -1446,7 +1446,7 @@ test('capture-inline returns exact pane JPEG in memory and inline-input targets 
     sendInputEvent: event => inputs.push(event),
     insertText: async text => inputs.push({ type: 'insertText', text }),
   };
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => null,
     getPaneWebContents: pane => pane === 'pane-sofia' ? wc : null,
     listPanes: () => [{ id: 'pane-sofia', label: 'Muse · Resgate', profileId: 'muse-leonardo-paulo' }],
@@ -1491,7 +1491,7 @@ test('capture-inline/inline-input acordam painel suspenso e panes/suspend delega
     sendInputEvent: () => {},
     insertText: async () => {},
   };
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => null,
     getPaneWebContents: pane => (pane === 'pane-emily' && awake) ? wc : null,
     listPanes: () => [{ id: 'pane-emily', label: 'Muse · Emily', profileId: 'muse-emily', suspended: !awake }],

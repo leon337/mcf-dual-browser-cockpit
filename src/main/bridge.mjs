@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { LiveAgentEventBus } from './live-agent-events.mjs';
 import { isGenerationStopControl } from './generation-control.mjs';
-import { observeUserTurns, observeTurns, observeTurnNodes, verifyUserTurnDelivery, findSendControl, findClickControl, sampleGenerationDOM, GenerationStallTracker } from './message-dom.mjs';
+import { observeUserTurns, observeTurns, observeTurnNodes, verifyUserTurnDelivery, detectAckMarker, findSendControl, findClickControl, sampleGenerationDOM, GenerationStallTracker } from './message-dom.mjs';
 import { buildRuntimeDiscovery } from './runtime-discovery.mjs';
 import { buildControlCatalog } from './control-catalog.mjs';
 import { AUTH_PROBE_SCRIPT, classifyAuthSurface } from './auth-detector.mjs';
@@ -31,6 +31,10 @@ import {
   buildWakeDomClickProbe,
 } from './dom-probes/composer.mjs';
 import { wakeBeforeSend as runWakeBeforeSend } from './wake-before-send.mjs';
+import {
+  buildMissionEnvelope, normalizeAgent, normalizeMissionId, validateSender,
+  MISSION_ACK_WINDOW_MS, MISSION_ACK_BRIDGE_TIMEOUT_MS,
+} from './mission-sessions.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -68,10 +72,15 @@ export class LocalAgentBridge {
     cancelAgentMission = null,
     getBaton = null,
     transferBaton = null,
+    listMissionSessions = null,
+    openMissionSession = null,
+    sweepMissionSessions = null,
     messageComposerReadyTimeoutMs = 30000,
     messageComposerReadyPollMs = 250,
     messageVerifyAttempts = 100,
     messageVerifyPollMs = 150,
+    missionAckTimeoutMs = MISSION_ACK_WINDOW_MS,
+    missionAckPollMs = 1000,
     // Wake-before-send (#614): objeto sobrescreve WAKE_DEFAULTS;
     // false desliga o passo (kill switch), null usa os defaults.
     wakeBeforeSend = null,
@@ -120,6 +129,9 @@ export class LocalAgentBridge {
     this.cancelAgentMission = cancelAgentMission;
     this.getBaton = typeof getBaton === 'function' ? getBaton : null;
     this.transferBaton = typeof transferBaton === 'function' ? transferBaton : null;
+    this.listMissionSessions = typeof listMissionSessions === 'function' ? listMissionSessions : null;
+    this.openMissionSession = typeof openMissionSession === 'function' ? openMissionSession : null;
+    this.sweepMissionSessions = typeof sweepMissionSessions === 'function' ? sweepMissionSessions : null;
     this.messageComposerReadyTimeoutMs = Number.isFinite(messageComposerReadyTimeoutMs)
       ? Math.max(0, Number(messageComposerReadyTimeoutMs))
       : 30000;
@@ -132,11 +144,20 @@ export class LocalAgentBridge {
     this.messageVerifyPollMs = Number.isFinite(messageVerifyPollMs)
       ? Math.max(1, Number(messageVerifyPollMs))
       : 150;
+    this.missionAckTimeoutMs = Number.isFinite(missionAckTimeoutMs)
+      ? Math.max(0, Number(missionAckTimeoutMs)) : MISSION_ACK_WINDOW_MS;
+    this.missionAckPollMs = Number.isFinite(missionAckPollMs)
+      ? Math.max(1, Number(missionAckPollMs)) : 1000;
     this.wakeBeforeSendConfig = wakeBeforeSend === false
       ? false
       : (wakeBeforeSend && typeof wakeBeforeSend === 'object' ? wakeBeforeSend : {});
     this.generationStalls = new GenerationStallTracker();
     this.uncertainMessageSends = new Map();
+    // Registro consultavel de ack de missao (#629): ackMarker ->
+    // {pane, deliveryConfirmed, accepted, status}. Sobrevive a
+    // reconciliacao (que apaga o pendente) para quem chama poder
+    // confirmar accepted=true depois, via GET /v1/message-ack.
+    this.messageAcks = new Map();
     // Ultima atividade confirmada por painel, para o wake-before-send
     // reconhecer painel ja acordado/recem-usado e nao atrasar a toa.
     this.paneLastActivityAt = new Map();
@@ -161,6 +182,13 @@ export class LocalAgentBridge {
       paused: this.paused,
       busy: this.busy,
       queueDepth: this.mutationQueue.length,
+      // Ack em 'timeout' segue nao resolvido ate reconciliar (#629):
+      // contar so 'pending' escondia ack tardio ainda nao aceito.
+      pendingAcks: [...this.messageAcks.values()]
+        .filter(entry => entry.status !== 'accepted').length,
+      pendingAckPanes: [...new Set([...this.messageAcks.values()]
+        .filter(entry => entry.status !== 'accepted')
+        .map(entry => entry.pane))],
       currentMutation: this.currentMutation,
       host: '127.0.0.1',
       port: this.port,
@@ -271,9 +299,14 @@ export class LocalAgentBridge {
   async #startServer(preferredPort) {
     this.token = randomBytes(24).toString('base64url');
     const server = this.createServer((req, res) => this.#handle(req, res));
-    server.requestTimeout = 15000;
+    // Ack de missao pode esperar a janela inteira fora da fila (#629):
+    // timeouts de socket/request menores que a janela + envio
+    // destruiam a resposta antes de accepted=true chegar a quem
+    // chamou. Constantes coerentes em mission-sessions.mjs.
+    server.requestTimeout = MISSION_ACK_BRIDGE_TIMEOUT_MS;
     server.headersTimeout = 10000;
-    server.setTimeout(30000, socket => socket.destroy());
+    server.setTimeout(MISSION_ACK_BRIDGE_TIMEOUT_MS,
+      socket => socket.destroy());
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(preferredPort, '127.0.0.1', () => resolve());
@@ -446,12 +479,12 @@ export class LocalAgentBridge {
     return { ok: true, pane: resolved.pane, wc: resolved.wc };
   }
 
-  async sendMessage(target, message) {
+  async sendMessage(target, message, options = {}) {
     const pane = normalizePaneTarget(target);
     const normalizedMessage = messageInput({ message });
     if (!pane) return { ok: false, error: 'valid_message_target_required' };
     if (!normalizedMessage) return { ok: false, error: 'valid_message_required' };
-    return this.#sendMessage(pane, normalizedMessage);
+    return this.#sendMessage(pane, normalizedMessage, options);
   }
 
   async getGenerationStatus(target) {
@@ -529,6 +562,101 @@ export class LocalAgentBridge {
     };
   }
 
+  #recordMessageAck(pane, ackMarker, patch = {}) {
+    if (!ackMarker) return null;
+    const previous = this.messageAcks.get(ackMarker) ?? {
+      pane, ackMarker, domPresent: true, deliveryConfirmed: true,
+      accepted: false, status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    const entry = { ...previous, ...patch, pane, ackMarker,
+      updatedAt: new Date().toISOString() };
+    entry.accepted = entry.status === 'accepted';
+    this.messageAcks.delete(ackMarker);
+    this.messageAcks.set(ackMarker, entry);
+    while (this.messageAcks.size > 200) {
+      this.messageAcks.delete(this.messageAcks.keys().next().value);
+    }
+    return entry;
+  }
+
+  // Entrega/ack nao resolvido neste painel? Guardas de suspensao e
+  // eviccao do planner consultam isto via main (B3, #629): painel com
+  // ack pendente/em timeout nunca suspende nem evicta.
+  hasPendingDelivery(pane) {
+    if (this.uncertainMessageSends.has(pane)) return true;
+    return [...this.messageAcks.values()]
+      .some(entry => entry.pane === pane && entry.status !== 'accepted');
+  }
+
+  // Sonda direta do marcador no DOM do painel, sem depender de haver
+  // pendente em uncertainMessageSends: ack tardio reconcilia mesmo
+  // depois de acknowledge do operador ou de o pendente ter sido
+  // limpo (#629 — antes o status ficava 'timeout' para sempre).
+  async #probeAckMarker(pane, ackMarker) {
+    if (!ackMarker) return false;
+    const { wc } = this.#paneWebContents(pane);
+    return this.#withBackgroundPane(pane, async (preparedWc) => {
+      const liveWc = preparedWc && !preparedWc.isDestroyed?.()
+        ? preparedWc : wc;
+      if (!liveWc || liveWc.isDestroyed?.()
+          || typeof liveWc.executeJavaScript !== 'function') return false;
+      const found = await liveWc.executeJavaScript(`(() => {
+        const detectAckMarker = ${detectAckMarker.toString()};
+        const observeTurnNodes = ${observeTurnNodes.toString()};
+        const observeTurns = ${observeTurns.toString()};
+        const composer = document.querySelector('#prompt-textarea')
+          || document.querySelector('textarea')
+          || document.querySelector('[contenteditable="true"]');
+        return detectAckMarker({
+          marker: ${JSON.stringify(ackMarker)},
+          assistantTexts: observeTurns(document)
+            .filter(turn => turn.role === 'assistant')
+            .map(turn => String(turn.text || '')),
+          bodyText: String(document.body?.innerText || ''),
+          userText: [...document.querySelectorAll(
+            '[data-user-message-bubble], .bg-chat-user-bubble, '
+            + '[data-message-author-role="user"], user-query-content')]
+            .map(node => String(node.innerText || '')).join('\n'),
+          composerText: composer
+            ? String(composer.innerText || composer.value || '') : '',
+        });
+      })()`, true).catch(() => false);
+      return found === true;
+    }).catch(() => false);
+  }
+
+  // Status consultavel do ack (#629): por ackMarker ou ultimo do painel.
+  // Se nao aceito, re-verifica o DOM na hora (leitura, fora da fila de
+  // mutacoes): ack tardio vira accepted=true nesta consulta, mesmo sem
+  // pendente registrado.
+  async getMessageAckStatus({ ackMarker = null, pane = null } = {}) {
+    let entry = ackMarker ? this.messageAcks.get(ackMarker) : null;
+    if (!entry && pane) {
+      entry = [...this.messageAcks.values()].reverse()
+        .find(candidate => candidate.pane === pane) ?? null;
+    }
+    if (!entry) return { ok: false, error: 'message_ack_not_found' };
+    if (entry.status !== 'accepted') {
+      const { wc } = this.#paneWebContents(entry.pane);
+      await this.#reconcilePendingMessage(entry.pane, wc).catch(() => null);
+      entry = this.messageAcks.get(entry.ackMarker) ?? entry;
+      if (entry.status !== 'accepted'
+          && await this.#probeAckMarker(entry.pane, entry.ackMarker)) {
+        if (this.uncertainMessageSends.get(entry.pane)?.ackMarker
+            === entry.ackMarker) {
+          this.uncertainMessageSends.delete(entry.pane);
+        }
+        entry = this.#recordMessageAck(entry.pane, entry.ackMarker, {
+          status: 'accepted', acceptanceEvidence: 'ack_marker_late',
+          domPresent: true, deliveryConfirmed: true,
+        }) ?? entry;
+      }
+    }
+    return { ok: true, ...entry,
+      ackStatusUrl: `/v1/message-ack?ackMarker=${encodeURIComponent(entry.ackMarker)}` };
+  }
+
   async #reconcilePendingMessage(pane, wc) {
     const pending = this.uncertainMessageSends.get(pane);
     if (!pending) return { pending: false };
@@ -555,22 +683,66 @@ export class LocalAgentBridge {
         || document.querySelector('textarea')
         || document.querySelector('[contenteditable="true"]');
       const composerCleared = !composer || !String(composer.innerText || composer.value || '').trim();
-      return verify({
+      const check = verify({
         pane: domPane, baseline, observation: observe(document, domPane),
         expectedMessage, composerCleared, url: location.href,
       });
+      const ackMarker = ${JSON.stringify(pending.ackMarker ?? null)};
+      let ackPresent = false;
+      if (ackMarker) {
+        const observeTurnNodes = ${observeTurnNodes.toString()};
+        const observeTurns = ${observeTurns.toString()};
+        const detectAckMarker = ${detectAckMarker.toString()};
+        ackPresent = detectAckMarker({
+          marker: ackMarker,
+          assistantTexts: observeTurns(document)
+            .filter(turn => turn.role === 'assistant')
+            .map(turn => String(turn.text || '')),
+          bodyText: String(document.body?.innerText || ''),
+          userText: [...document.querySelectorAll(
+            '[data-user-message-bubble], .bg-chat-user-bubble, '
+            + '[data-message-author-role="user"], user-query-content')]
+            .map(node => String(node.innerText || ''))
+            .join(String.fromCharCode(10)),
+          composerText: composer
+            ? String(composer.innerText || composer.value || '') : '',
+        });
+      }
+      return { ...check, ackPresent };
     })()`, true).catch(() => null);
-    if (probe?.sent) {
+    const states = {
+      domPresent: probe?.domPresent === true,
+      deliveryConfirmed: probe?.deliveryConfirmed === true,
+      sendingStatus: probe?.sendingStatus === true,
+      accepted: probe?.ackPresent === true,
+      ackMarker: pending.ackMarker ?? null,
+    };
+    // Ack presente aceita por si so (#629): o marcador e unico e so o
+    // destinatario o produz; exigir deliveryConfirmed recalculado
+    // contra o baseline antigo travava ack tardio em 'timeout' mesmo
+    // com o marcador visivel no DOM.
+    if (probe?.ackPresent
+        || (probe?.deliveryConfirmed && !pending.ackMarker)) {
       this.uncertainMessageSends.delete(pane);
-      return { pending: false, confirmed: true, recovered: true };
+      if (pending.ackMarker) {
+        this.#recordMessageAck(pane, pending.ackMarker, {
+          status: 'accepted', acceptanceEvidence: 'ack_marker',
+          domPresent: true, deliveryConfirmed: true,
+        });
+      }
+      return { pending: false, confirmed: true, recovered: true,
+        ...states, domPresent: true, deliveryConfirmed: true,
+        accepted: pending.ackMarker ? true : states.accepted };
     }
-    return { pending: true, confirmed: false };
+    return { pending: true, confirmed: false, ...states };
   }
 
   // Reconcilia sozinho em segundo plano: painel nao fica travado
   // esperando humano quando a mensagem chegou atrasada no DOM.
   #scheduleAutoReconcile(pane, wc, tries = 0) {
-    if (tries >= 30 || !this.uncertainMessageSends.has(pane)) return;
+    // 60 x 10s = 10 min: ack tardio alem da janela de envio continua
+    // reconciliando sozinho; a consulta de status re-verifica tambem.
+    if (tries >= 60 || !this.uncertainMessageSends.has(pane)) return;
     const timer = setTimeout(async () => {
       try {
         const state = await this.#reconcilePendingMessage(pane, wc);
@@ -585,8 +757,13 @@ export class LocalAgentBridge {
     const { pane, wc } = this.#paneWebContents(target);
     if (!pane) return { ok: false, error: 'message_target_unavailable' };
     const state = await this.#reconcilePendingMessage(pane, wc);
+    const ack = state.ackMarker
+      ? this.messageAcks.get(state.ackMarker) : null;
     return {
       ok: true, pane, ...state,
+      ...(ack ? { ackStatus: ack.status,
+        accepted: ack.accepted === true || state.accepted === true,
+        ackStatusUrl: `/v1/message-ack?ackMarker=${encodeURIComponent(ack.ackMarker)}` } : {}),
       retrySafe: !state.pending && !state.confirmed,
       recoveryRequired: Boolean(state.pending),
     };
@@ -737,7 +914,7 @@ export class LocalAgentBridge {
     return wake;
   }
 
-  async #sendMessage(target, message) {
+  async #sendMessage(target, message, options = {}) {
     const { pane } = this.#paneWebContents(target);
     if (!pane) return { ok: false, error: 'invalid_message_target' };
     // Retoma suspenso e da bounds reais fora do palco ANTES de obter o
@@ -745,11 +922,14 @@ export class LocalAgentBridge {
     return this.#withBackgroundPane(pane, (wc, prepared) => {
       if (!wc) return { ok: false, pane, error: 'message_target_unavailable',
         backgroundPrepared: prepared ?? null };
-      return this.#sendMessagePrepared(pane, message, wc, prepared);
+      return this.#sendMessagePrepared(pane, message, wc, prepared, options);
     });
   }
 
-  async #sendMessagePrepared(pane, message, wc, backgroundPrepared = null) {
+  async #sendMessagePrepared(pane, message, wc, backgroundPrepared = null, options = {}) {
+    const requireAck = options?.requireAck === true;
+    const ackMarker = typeof options?.ackMarker === 'string' && options.ackMarker
+      ? options.ackMarker : null;
     if (typeof wc.executeJavaScript !== 'function' || typeof wc.insertText !== 'function') {
       return { ok: false, pane, error: 'message_transport_unavailable' };
     }
@@ -758,7 +938,8 @@ export class LocalAgentBridge {
     if (unresolved) {
       const recovery = await this.#reconcilePendingMessage(pane, wc);
       if (recovery.confirmed && unresolved.message === message) {
-        return { ok: true, pane, deliveryConfirmed: true, recovered: true,
+        return { ok: true, pane, domPresent: true, deliveryConfirmed: true,
+          accepted: recovery.accepted === true, recovered: true,
           resent: false, url: wc.getURL?.() || null };
       }
       if (recovery.pending) {
@@ -978,11 +1159,33 @@ export class LocalAgentBridge {
     const baselineLastAssistantMessageId = prepared?.baseline?.lastAssistantMessageId ?? null;
 
     let verification = null;
+    const verifyStartedAt = Date.now();
+    // #629: ao confirmar entrega, registra ack pendente (bloqueia
+    // reenvio no mesmo painel), agenda reconciliador assincrono e
+    // libera a fila global de mutacoes; a espera do ack continua
+    // fora da fila, sem travar envios para outros paineis.
+    let deliveryNotified = false;
+    const notifyDeliveryConfirmed = (current) => {
+      if (deliveryNotified || !requireAck || !ackMarker) return;
+      deliveryNotified = true;
+      this.#recordMessageAck(pane, ackMarker, {
+        status: current?.ackPresent ? 'accepted' : 'pending',
+        ...(current?.ackPresent ? { acceptanceEvidence: 'ack_marker' } : {}),
+      });
+      if (!current?.ackPresent) {
+        this.uncertainMessageSends.set(pane, {
+          message, baseline: prepared.baseline,
+          observedAt: Date.now(), ackMarker,
+        });
+        this.#scheduleAutoReconcile(pane, wc);
+      }
+      try { options?.onDeliveryConfirmed?.({ pane, ackMarker }); } catch {}
+    };
     // Web panes (Muse) navigate/render the new turn slower than the old
     // 20x150ms window; success breaks out early, so wait as long as Gemini.
     // Janela padrao 100x150ms = 15s: alem disso e "sempre enviando" e o
     // resultado traz diagnostico do estado real, sem reenviar (#614).
-    for (let attempt = 0; attempt < this.messageVerifyAttempts; attempt += 1) {
+    for (let attempt = 0; ; attempt += 1) {
       await new Promise(resolve => setTimeout(resolve, this.messageVerifyPollMs));
       verification = await wc.executeJavaScript(`(() => {
         const baselineUrl = ${JSON.stringify(baselineUrl)};
@@ -1019,19 +1222,57 @@ export class LocalAgentBridge {
           composerCleared,
           url,
         });
-        const { sent, conversationAdvanced, messageMatchesLastUserTurn,
+        const { sent, domPresent, deliveryConfirmed, sendingStatus,
+          failedStatus, conversationAdvanced, messageMatchesLastUserTurn,
           conversationBindingPreserved } = check;
-        // Status transiente da bolha ("Ainda enviando") como booleano de
-        // diagnostico, sem devolver texto da conversa (#614).
-        const sendingStatus = /(?:ainda enviando|enviando(?:\\.\\.\\.|…)|sending(?:\\.\\.\\.|…))\\s*(?:mensagem)?$/i
-          .test(String(observation.lastUserText || ''));
+        const isStopControl = ${isGenerationStopControl.toString()};
+        const generationActive = [...document.querySelectorAll('button')]
+          .some(button => isStopControl({
+            ariaLabel: button.getAttribute('aria-label'),
+            testId: button.getAttribute('data-testid'),
+            title: button.title,
+            text: button.innerText,
+          }));
+        const assistantAdvanced = Boolean(lastAssistantMessageId)
+          && lastAssistantMessageId !== baselineLastAssistantMessageId;
+        const ackMarker = ${JSON.stringify(ackMarker)};
+        let ackPresent = false;
+        if (ackMarker) {
+          // Contagem de ocorrencias (#629): o envelope na bolha do
+          // usuario contem o marcador, entao presenca no body nao
+          // basta nem pode exigir ausencia na bolha do usuario.
+          const detectAckMarker = ${detectAckMarker.toString()};
+          ackPresent = detectAckMarker({
+            marker: ackMarker,
+            assistantTexts: assistantMessages
+              .map(turn => String(turn.text || '')),
+            bodyText: String(document.body?.innerText || ''),
+            userText: [...document.querySelectorAll(
+              '[data-user-message-bubble], .bg-chat-user-bubble, '
+              + '[data-message-author-role="user"], user-query-content')]
+              .map(node => String(node.innerText || ''))
+              .join(String.fromCharCode(10)),
+            composerText: text,
+          });
+        }
+        const accepted = ackPresent || generationActive || assistantAdvanced;
         return {
           ok: true,
           composerCleared,
           conversationAdvanced,
           messageMatchesLastUserTurn,
           conversationBindingPreserved,
+          domPresent,
+          deliveryConfirmed,
           sendingStatus,
+          failedStatus,
+          generationActive,
+          assistantAdvanced,
+          ackPresent,
+          accepted,
+          acceptanceEvidence: ackPresent ? 'ack_marker'
+            : generationActive ? 'generation_active'
+            : assistantAdvanced ? 'assistant_turn' : null,
           sent,
           url,
           userMessageCount: observation.userMessageCount,
@@ -1040,14 +1281,48 @@ export class LocalAgentBridge {
           baselineLastAssistantMessageId,
         };
       })()`, true).catch(() => null);
-      if (verification?.sent && verification?.messageMatchesLastUserTurn === true) break;
+      // P0 #629: bolha "Ainda enviando" nunca encerra como sucesso;
+      // P0 #629: bolha em envio nunca encerra como sucesso;
+      // relay de missao so encerra com ack aceito. Entrega confirmada
+      // libera a fila (notifyDeliveryConfirmed); a janela de ack
+      // continua fora dela ate missionAckTimeoutMs.
+      if (verification?.deliveryConfirmed) {
+        notifyDeliveryConfirmed(verification);
+        if (!requireAck || verification?.ackPresent) break;
+        if (Date.now() - verifyStartedAt >= this.missionAckTimeoutMs) break;
+        await new Promise(resolve => setTimeout(resolve, this.missionAckPollMs));
+        continue;
+      }
+      if (attempt >= this.messageVerifyAttempts - 1) break;
     }
 
-    if (!verification?.sent || verification?.messageMatchesLastUserTurn !== true) {
+    if (verification?.deliveryConfirmed && requireAck && !verification?.ackPresent) {
+      // Pendente ja registrado em notifyDeliveryConfirmed; ack tardio
+      // e capturado pelo reconciliador e fica consultavel no registro.
+      this.#recordMessageAck(pane, ackMarker, { status: 'timeout' });
+      return {
+        ok: false, pane, error: 'mission_ack_not_received',
+        retrySafe: false, recoveryRequired: true, resent: false,
+        domPresent: true, deliveryConfirmed: true, accepted: false,
+        sendingStatus: false, ackMarker, wake,
+        ackWindowMs: this.missionAckTimeoutMs,
+        ackStatusUrl: `/v1/message-ack?ackMarker=${encodeURIComponent(ackMarker)}`,
+        diagnosis: {
+          stuckSending: false, messagePresentInPane: true,
+          pendingReconciliation: true, autoReconcileScheduled: true,
+          nextStep: 'do_not_resend; poll ackStatusUrl (GET /v1/message-ack) '
+            + 'until accepted=true; late ack reconciles there',
+        },
+        verification,
+      };
+    }
+
+    if (!verification?.deliveryConfirmed
+        || verification?.messageMatchesLastUserTurn !== true) {
       // A click may have reached Gemini even if its Angular view updated too
       // late to confirm. Never blindly resend a possibly delivered message.
       this.uncertainMessageSends.set(pane, {
-        message, baseline: prepared.baseline, observedAt: Date.now(),
+        message, baseline: prepared.baseline, observedAt: Date.now(), ackMarker,
       });
       this.#scheduleAutoReconcile(pane, wc);
       const cleanup = await this.#cleanupComposerDraft(wc);
@@ -1055,6 +1330,10 @@ export class LocalAgentBridge {
         ok: false,
         pane,
         error: 'message_send_unconfirmed',
+        domPresent: verification?.domPresent === true,
+        deliveryConfirmed: false,
+        accepted: false,
+        sendingStatus: verification?.sendingStatus === true,
         retrySafe: false,
         recoveryRequired: true,
         resent: false,
@@ -1120,13 +1399,28 @@ export class LocalAgentBridge {
       }
     }
 
+    if (requireAck && ackMarker) {
+      if (this.uncertainMessageSends.get(pane)?.ackMarker === ackMarker) {
+        this.uncertainMessageSends.delete(pane);
+      }
+      this.#recordMessageAck(pane, ackMarker, {
+        status: 'accepted',
+        acceptanceEvidence: verification.acceptanceEvidence ?? 'ack_marker',
+      });
+    }
     this.paneLastActivityAt.set(pane, Date.now());
     this.onEvent({ level: 'ok', message: 'Bridge enviou mensagem confirmada para ' + pane + '.' });
     return {
       ok: true,
       pane,
       method: sent.method ?? null,
+      domPresent: true,
       deliveryConfirmed: true,
+      accepted: verification.accepted === true,
+      acceptanceEvidence: verification.acceptanceEvidence ?? null,
+      sendingStatus: false,
+      ackMarker,
+      ...(ackMarker ? { ackStatusUrl: `/v1/message-ack?ackMarker=${encodeURIComponent(ackMarker)}` } : {}),
       wake,
       backgroundPrepared: backgroundPrepared ? {
         wasSuspended: backgroundPrepared.wasSuspended === true,
@@ -1293,6 +1587,37 @@ export class LocalAgentBridge {
         return json(res, 200, { ok: true, instanceId: this.instanceId, ...stage, panes });
       }
 
+      // Ack de missao consultavel (#629): leitura fora da fila; quem
+      // chamou confirma accepted=true mesmo se a espera original caiu.
+      if (req.method === 'GET' && requestUrl.pathname === '/v1/message-ack') {
+        const result = await this.getMessageAckStatus({
+          ackMarker: requestUrl.searchParams.get('ackMarker'),
+          pane: requestUrl.searchParams.get('pane'),
+        });
+        return json(res, result.ok ? 200 : 404, result);
+      }
+
+      // Sessoes paralelas por par (missao, agente) (#629): registro
+      // consultavel missao -> paineis/threads, antes de qualquer abertura.
+      if (req.method === 'GET' && requestUrl.pathname === '/v1/mission-sessions') {
+        if (typeof this.listMissionSessions !== 'function') {
+          return json(res, 503, { ok: false, error: 'mission_sessions_unavailable' });
+        }
+        const mission = requestUrl.searchParams.get('mission');
+        const agent = requestUrl.searchParams.get('agent');
+        if (mission && !normalizeMissionId(mission)) {
+          return json(res, 400, { ok: false, error: 'invalid_mission_id' });
+        }
+        if (agent && !normalizeAgent(agent)) {
+          return json(res, 400, { ok: false, error: 'invalid_agent' });
+        }
+        const sessions = this.listMissionSessions({
+          missionId: mission ? normalizeMissionId(mission) : null,
+          agent: agent ? normalizeAgent(agent) : null,
+        });
+        return json(res, 200, { ok: true, instanceId: this.instanceId, sessions });
+      }
+
       // Bastao visivel (#614): consulta do detentor/revisor/aprovador por
       // missao. Sem parametro: lista todos; ?mission=<id>: um so (ou null).
       if (req.method === 'GET' && requestUrl.pathname === '/v1/baton') {
@@ -1354,11 +1679,23 @@ export class LocalAgentBridge {
       if (req.method === 'POST') {
         if (this.paused) return json(res, 423, { ok: false, error: 'automation_paused' });
 
-        const previousSocketTimeout = req.socket?.timeout ?? 30000;
-        if (req.socket && !req.socket.destroyed) req.socket.setTimeout(0);
+        // Socket sem timeout durante todo o POST (#629): espera de ack
+        // fora da fila pode durar a janela inteira; timeout menor
+        // destruia a resposta antes de accepted=true. Restaura ao fim.
+        const previousSocketTimeout = req.socket?.timeout
+          ?? MISSION_ACK_BRIDGE_TIMEOUT_MS;
+        if (req.socket && !req.socket.destroyed) {
+          req.socket.setTimeout(0);
+          const restoreSocketTimeout = () => {
+            if (!req.socket.destroyed) {
+              req.socket.setTimeout(previousSocketTimeout);
+            }
+          };
+          res.once('finish', restoreSocketTimeout);
+          res.once('close', restoreSocketTimeout);
+        }
         releaseMutation = await this.#acquireMutation(
           req, res, requestUrl.pathname);
-        if (req.socket && !req.socket.destroyed) req.socket.setTimeout(previousSocketTimeout);
 
         if (!releaseMutation) return;
         if (releaseMutation === 'mutation_queue_timeout') {
@@ -1451,6 +1788,35 @@ export class LocalAgentBridge {
         const status = result?.ok ? 200
           : result?.error === 'pane_not_found' ? 404 : 409;
         return json(res, status, result ?? { ok: false, error: 'pane_suspend_failed' });
+      }
+
+      // Abertura idempotente da thread do par (missao, agente) (#629):
+      // reusar/acordar suspenso, reabrir pela URL registrada ou criar
+      // muse.ai/thread/new rotulada; nunca duplicar o par. Background,
+      // sem palco nem foco.
+      if (req.method === 'POST' && requestUrl.pathname === '/v1/mission-sessions/open') {
+        if (typeof this.openMissionSession !== 'function') {
+          return json(res, 503, { ok: false, error: 'mission_sessions_unavailable' });
+        }
+        const body = await readJson(req);
+        const result = await this.openMissionSession(body ?? {});
+        const status = result?.ok ? 200
+          : ['ambiguous_mission_pane', 'active_pane_ceiling',
+            'agent_mission_pane_busy', 'pane_limit_reached'].includes(result?.error)
+            ? 409 : 400;
+        return json(res, status, result ?? { ok: false, error: 'mission_session_open_failed' });
+      }
+
+      // Sweep idle/LRU (#629): dryRun lista candidatos; sem dryRun suspende
+      // os ociosos alem do limite (guardas vivem no main/suspendPane).
+      if (req.method === 'POST' && requestUrl.pathname === '/v1/mission-sessions/sweep') {
+        if (typeof this.sweepMissionSessions !== 'function') {
+          return json(res, 503, { ok: false, error: 'mission_sessions_unavailable' });
+        }
+        const body = await readJson(req);
+        const result = await this.sweepMissionSessions({ dryRun: body?.dryRun === true });
+        return json(res, result?.ok ? 200 : 409,
+          result ?? { ok: false, error: 'mission_session_sweep_failed' });
       }
 
       if (req.method === 'GET' && requestUrl.pathname === '/v1/agent-sessions') {
@@ -1634,9 +2000,58 @@ export class LocalAgentBridge {
 
       if (req.method === 'POST' && requestUrl.pathname === '/v1/message') {
         const body = await readJson(req);
+        // Modo missao (#629 fase 3): {missionId, agent} abre/reusa a
+        // thread do par e o envelope carrega missao + thread de origem.
+        let missionInfo = null;
+        let missionMessage = null;
+        let missionAckMarker = null;
+        const senderCheck = validateSender(body?.from ?? null);
+        if (!senderCheck.ok) {
+          return json(res, 400, { ok: false, error: 'invalid_sender',
+            message: '--from deve ser agente conhecido ou Leandro' });
+        }
+        if (body?.missionId != null || body?.mission != null) {
+          // Validar antes de abrir/suspender qualquer painel (R1 M2).
+          if (body?.pane != null) {
+            return json(res, 400, { ok: false, error: 'pane_and_mission_conflict' });
+          }
+          if (!messageInput(body)) {
+            return json(res, 400, { ok: false, error: 'valid_message_required' });
+          }
+          if (typeof this.openMissionSession !== 'function') {
+            return json(res, 503, { ok: false, error: 'mission_sessions_unavailable' });
+          }
+          const opened = await this.openMissionSession({
+            missionId: body.missionId ?? body.mission,
+            agent: body.agent,
+            profileId: body.profileId ?? null,
+          });
+          if (!opened?.ok) {
+            const status = ['ambiguous_mission_pane', 'active_pane_ceiling',
+              'agent_mission_pane_busy', 'pane_limit_reached'].includes(opened?.error)
+              ? 409 : 400;
+            return json(res, status, opened ?? { ok: false, error: 'mission_session_open_failed' });
+          }
+          missionInfo = opened;
+          body.pane = opened.paneId;
+          const rawMessage = messageInput(body);
+          // P0 #629: relay de missao exige ack com marcador unico.
+          missionAckMarker = body.requireAck === false ? null
+            : `OK-${opened.missionId}-${String(opened.agent).toUpperCase()}-${randomBytes(4).toString('hex').toUpperCase()}`;
+          if (rawMessage) {
+            missionMessage = buildMissionEnvelope({
+              from: senderCheck.sender ?? body.from ?? null,
+              missionId: opened.missionId,
+              originThreadUrl: body.originThreadUrl ?? null,
+              originPaneId: body.originPaneId ?? body.originPane ?? null,
+              message: rawMessage,
+              ackMarker: missionAckMarker,
+            });
+          }
+        }
         const resolved = this.#paneWebContents(body?.pane);
         const pane = resolved.pane;
-        const message = messageInput(body);
+        const message = missionMessage ?? messageInput(body);
         if (!pane) return json(res, 400, { ok: false, error: 'valid_message_target_required' });
         // Painel suspenso/oculto e preparado em background dentro de
         // #sendMessage (#614); nao recusar aqui por wc ainda nulo.
@@ -1652,9 +2067,28 @@ export class LocalAgentBridge {
             });
           }
         }
-        const result = await this.#sendMessage(pane, message);
+        const result = await this.#sendMessage(pane, message, {
+          requireAck: Boolean(missionAckMarker), ackMarker: missionAckMarker,
+          // Fila global liberada no deliveryConfirmed (#629); a
+          // espera do ack segue fora dela e esta resposta ainda
+          // entrega accepted=true a quem chamou.
+          onDeliveryConfirmed: () => {
+            const release = releaseMutation;
+            releaseMutation = null;
+            release?.();
+          },
+        });
         const status = result.ok ? 200 : result.error === 'rate_limit_hard_block' ? 429 : 422;
-        return json(res, status, result);
+        return json(res, status, missionInfo
+          ? { ...result, mission: {
+            missionId: missionInfo.missionId, agent: missionInfo.agent,
+            paneId: missionInfo.paneId, action: missionInfo.action,
+            reused: missionInfo.action === 'reuse',
+            wake: missionInfo.wake === true, label: missionInfo.label,
+            agentId: missionInfo.agent, threadUrl: missionInfo.threadUrl ?? null,
+            ackMarker: missionAckMarker,
+          } }
+          : result);
       }
 
       if (req.method === 'POST' && requestUrl.pathname === '/v1/messages/broadcast') {

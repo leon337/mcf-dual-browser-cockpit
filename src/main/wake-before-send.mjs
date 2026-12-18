@@ -19,6 +19,10 @@
  *    - macio: composer focado, sem estado "enviando" previo (painel
  *      frio) e DOM quieto apos a atividade de acordar.
  *    Painel quente so precisa de foco+editavel apos warmMinDwellMs.
+ *    P0 #629: wake degradado em painel frio/oculto NAO envia: retorna
+ *    erro retrySafe antes de preencher. priorSending bloqueia de fato
+ *    (inclusive painel quente): mensagem anterior ainda enviando nunca
+ *    recebe uma segunda por cima.
  *    Painel frio acorda mais cedo apenas com sinal forte (rajada de
  *    mutacoes DOM pos-clique seguida de quietude >= quietMs e pelo
  *    menos coldMinDwellMs); sem esse sinal, espera coldFullDwellMs,
@@ -155,39 +159,41 @@ export async function wakeBeforeSend({
   };
 
   try {
+    const warm = Number.isFinite(Number(lastActivityAt))
+      && startedAt - Number(lastActivityAt) <= cfg.warmWindowMs
+      && startedAt - Number(lastActivityAt) >= 0;
+    // P0 #629: degradado so e tolerado em painel quente (atividade
+    // confirmada recente). Frio/oculto degradado = erro retrySafe,
+    // antes de preencher/enviar: nada digitado, sem risco de duplicar.
+    const degradedOutcome = (fields) => (warm
+      ? finish({ ok: true, degraded: true, warm, ...fields })
+      : finish({
+        ok: false, degraded: true, warm, retrySafe: true, resent: false,
+        error: 'chat_wake_degraded', ...fields,
+      }));
+
     let initial;
     try {
       initial = await readProbe('reset');
     } catch (error) {
-      // A prontidao do composer ja passou antes do wake; se a sonda de
-      // wake falha, manter o comportamento anterior (degradado) em vez
-      // de bloquear um envio que antes funcionava.
-      return finish({
-        ok: true,
+      return degradedOutcome({
         skipped: true,
-        degraded: true,
         reason: 'wake_probe_failed',
         detail: String(error?.message || error),
       });
     }
 
     if (!initial.known) {
-      return finish({
-        ok: true,
+      return degradedOutcome({
         skipped: true,
-        degraded: true,
         reason: 'wake_probe_shape_unknown',
       });
     }
 
-    const warm = Number.isFinite(Number(lastActivityAt))
-      && startedAt - Number(lastActivityAt) <= cfg.warmWindowMs
-      && startedAt - Number(lastActivityAt) >= 0;
-
     // Ja acordado e recem-usado: composer focado e editavel. O estado
     // "enviando" da bolha anterior pode atrasar em relacao a confirmacao
     // do bridge, por isso ele nao bloqueia o painel quente.
-    if (warm && initial.hardReady && initial.focused) {
+    if (warm && initial.hardReady && initial.focused && !initial.priorSending) {
       return finish({
         ok: true,
         skipped: true,
@@ -225,19 +231,27 @@ export async function wakeBeforeSend({
         && msSinceLastMutation >= cfg.quietMs;
 
       let ready = false;
-      if (current.hardReady && current.focused) {
+      if (current.hardReady && current.focused && !current.priorSending) {
         if (warm) {
           ready = elapsed >= cfg.warmMinDwellMs;
-        } else if (!current.priorSending) {
+        } else {
           ready = (mutationBurst && quiet && elapsed >= cfg.coldMinDwellMs)
             || elapsed >= cfg.coldFullDwellMs;
         }
       }
       if (ready) {
+        const clickDegraded = clickMethod === 'failed' || clickMethod === 'none';
+        if (clickDegraded && !warm) {
+          return finish({
+            ok: false, skipped: false, degraded: true, warm,
+            retrySafe: true, resent: false, error: 'chat_wake_degraded',
+            reason: 'wake_click_failed_cold_pane',
+          });
+        }
         return finish({
           ok: true,
           skipped: false,
-          degraded: clickMethod === 'failed' || clickMethod === 'none',
+          degraded: clickDegraded,
           warm,
           reason: warm
             ? 'warm_refocused'
@@ -251,11 +265,24 @@ export async function wakeBeforeSend({
       await sleep(Math.min(cfg.pollMs, cfg.timeoutMs - elapsed));
     }
 
-    if (lastClass.hardReady) {
-      // Timeout macio: da para preencher/enviar uma unica vez; foco ou
-      // quietude nao foram observaveis (painel oculto pode nao expor
-      // foco). Nunca duplicar: quem chama segue o fluxo normal de
-      // confirmacao/reconciliacao, sem retry cego.
+    if (lastClass.priorSending) {
+      // P0 #629: mensagem anterior ainda enviando bloqueia de fato.
+      // Nada foi preenchido/enviado; reconciliar a anterior primeiro.
+      return finish({
+        ok: false,
+        skipped: false,
+        degraded: true,
+        timedOut: true,
+        warm,
+        error: 'prior_message_still_sending',
+        retrySafe: true,
+        resent: false,
+        reason: 'prior_sending_blocks_send',
+      });
+    }
+    if (lastClass.hardReady && warm) {
+      // Timeout macio em painel quente: foco/quietude nao observaveis,
+      // mas atividade confirmada recente sustenta o envio degradado.
       return finish({
         ok: true,
         skipped: false,
@@ -263,6 +290,20 @@ export async function wakeBeforeSend({
         timedOut: true,
         warm,
         reason: 'soft_readiness_timeout_proceed_once',
+      });
+    }
+    if (lastClass.hardReady) {
+      // P0 #629: frio/oculto sem prontidao observavel nao envia.
+      return finish({
+        ok: false,
+        skipped: false,
+        degraded: true,
+        timedOut: true,
+        warm,
+        error: 'chat_wake_degraded',
+        retrySafe: true,
+        resent: false,
+        reason: 'soft_readiness_timeout_cold_pane',
       });
     }
 

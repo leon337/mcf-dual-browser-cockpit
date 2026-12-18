@@ -100,7 +100,7 @@ test('cold pane without wake activity waits the full dwell, still capped', async
   assert.ok(result.waitedMs <= WAKE_DEFAULTS.timeoutMs);
 });
 
-test('already awake warm pane: no click and no delay', async () => {
+test('P0 #629: warm pane with priorSending blocks, never sends over it', async () => {
   const clock = fakeClock();
   let clicks = 0;
   const result = await wakeBeforeSend({
@@ -112,11 +112,11 @@ test('already awake warm pane: no click and no delay', async () => {
       ? { ok: true, cleaned: true }
       : awakeProbe({ priorSending: true })),
   });
-  assert.equal(result.ok, true);
-  assert.equal(result.skipped, true);
-  assert.equal(result.reason, 'already_awake_warm');
-  assert.equal(clicks, 0);
-  assert.equal(result.waitedMs, 0);
+  assert.equal(result.ok, false);
+  assert.equal(result.error, 'prior_message_still_sending');
+  assert.equal(result.retrySafe, true);
+  assert.equal(result.resent, false);
+  assert.equal(clicks, 1);
 });
 
 test('warm but unfocused pane: click and short refocus dwell only', async () => {
@@ -160,7 +160,7 @@ test('hard timeout aborts before filling: recoverable, retrySafe, no duplicate',
   assert.ok(result.waitedMs <= WAKE_DEFAULTS.timeoutMs + WAKE_DEFAULTS.pollMs);
 });
 
-test('soft timeout proceeds once degraded instead of inventing a block', async () => {
+test('P0 #629: soft timeout on cold pane is retrySafe error, warm proceeds degraded', async () => {
   const clock = fakeClock();
   const result = await wakeBeforeSend({
     now: clock.now,
@@ -172,10 +172,24 @@ test('soft timeout proceeds once degraded instead of inventing a block', async (
       // Editavel, mas foco nunca observavel em painel oculto.
       : awakeProbe({ composerFocused: false, mutations: 3, msSinceLastMutation: 99999 })),
   });
-  assert.equal(result.ok, true);
-  assert.equal(result.degraded, true);
-  assert.equal(result.timedOut, true);
-  assert.equal(result.reason, 'soft_readiness_timeout_proceed_once');
+  assert.equal(result.ok, false);
+  assert.equal(result.error, 'chat_wake_degraded');
+  assert.equal(result.retrySafe, true);
+  assert.equal(result.resent, false);
+  assert.equal(result.reason, 'soft_readiness_timeout_cold_pane');
+
+  const warmClock = fakeClock();
+  const warm = await wakeBeforeSend({
+    now: warmClock.now, sleep: warmClock.sleep,
+    lastActivityAt: warmClock.current - 5000,
+    click: async () => ({ method: 'sendInputEvent' }),
+    probe: async mode => (mode === 'cleanup'
+      ? { ok: true, cleaned: true }
+      : awakeProbe({ composerFocused: false, mutations: 3, msSinceLastMutation: 99999 })),
+  });
+  assert.equal(warm.ok, true);
+  assert.equal(warm.degraded, true);
+  assert.equal(warm.reason, 'soft_readiness_timeout_proceed_once');
 });
 
 test('cold pane waits for a prior sending state to clear', async () => {
@@ -202,7 +216,7 @@ test('cold pane waits for a prior sending state to clear', async () => {
   assert.ok(result.waitedMs <= WAKE_DEFAULTS.timeoutMs);
 });
 
-test('unknown probe shape or probe failure degrades without delay', async () => {
+test('P0 #629: unknown probe shape or failure on cold pane is retrySafe error', async () => {
   const clock = fakeClock();
   let clicks = 0;
   const click = async () => { clicks += 1; return { method: 'sendInputEvent' }; };
@@ -210,8 +224,9 @@ test('unknown probe shape or probe failure degrades without delay', async () => 
     now: clock.now, sleep: clock.sleep, click,
     probe: async mode => (mode === 'cleanup' ? { ok: true } : { ok: true }),
   });
-  assert.equal(unknown.ok, true);
-  assert.equal(unknown.degraded, true);
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.error, 'chat_wake_degraded');
+  assert.equal(unknown.retrySafe, true);
   assert.equal(unknown.waitedMs, 0);
 
   const failed = await wakeBeforeSend({
@@ -221,8 +236,9 @@ test('unknown probe shape or probe failure degrades without delay', async () => 
       throw new Error('renderer gone');
     },
   });
-  assert.equal(failed.ok, true);
-  assert.equal(failed.degraded, true);
+  assert.equal(failed.ok, false);
+  assert.equal(failed.error, 'chat_wake_degraded');
+  assert.equal(failed.retrySafe, true);
   assert.equal(failed.reason, 'wake_probe_failed');
   assert.equal(clicks, 0);
 });
@@ -311,6 +327,8 @@ test('bridge send wakes a cold pane with synthetic click before inserting', asyn
     events,
     verification: {
       ok: true, composerCleared: true, conversationAdvanced: true, sent: true,
+      domPresent: true, deliveryConfirmed: true, accepted: true,
+      acceptanceEvidence: 'generation_active',
       messageMatchesLastUserTurn: true, sendingStatus: false,
       url: 'https://muse.ai/thread/teste', userMessageCount: 2,
       lastUserMessageId: 'user-new', lastAssistantMessageId: 'assistant-old',
@@ -375,6 +393,7 @@ test('stuck sending is diagnosed and never resent blindly', async () => {
     events,
     verification: {
       ok: true, composerCleared: true, conversationAdvanced: true, sent: false,
+      domPresent: true, deliveryConfirmed: false, accepted: false,
       messageMatchesLastUserTurn: true, sendingStatus: true,
       url: 'https://muse.ai/thread/teste', userMessageCount: 2,
       lastUserMessageId: 'user-new',

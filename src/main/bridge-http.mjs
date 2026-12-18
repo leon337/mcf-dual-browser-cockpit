@@ -110,8 +110,9 @@ export const MAX_MESSAGE = 16000;
 
 export function normalizePaneTarget(value) {
   const key = typeof value === 'string' ? value.trim().toLowerCase() : '';
-  if (['chat', 'emilly', 'emily'].includes(key)) return 'chat';
-  if (['workspace', 'sophia', 'sofia'].includes(key)) return 'workspace';
+  // P0 #629: sem aliases sofia/emily para paineis core legados.
+  if (key === 'chat') return 'chat';
+  if (key === 'workspace') return 'workspace';
   return /^[a-z0-9][a-z0-9-]{0,47}$/.test(key) ? key : null;
 }
 

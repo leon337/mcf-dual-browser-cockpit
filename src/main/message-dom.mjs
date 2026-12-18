@@ -115,10 +115,22 @@ export function verifyUserTurnDelivery({
       || (gemini && latestClean.endsWith(' ' + expected))
       || (expected.length > 60
         && latestClean.startsWith(head) && latestClean.endsWith(tail)));
-  const sent = Boolean(composerCleared) && conversationAdvanced
-    && messageMatchesLastUserTurn && conversationBindingPreserved;
-  return { sent, conversationAdvanced, messageMatchesLastUserTurn,
-    conversationBindingPreserved };
+  // P0 #629: tres estados distintos. domPresent = bolha otimista no DOM
+  // (pode estar "Ainda enviando", nunca aceita). deliveryConfirmed exige
+  // ausencia de status de envio/falha. accepted exige evidencia externa
+  // (geracao, turno assistente ou ack) e nunca nasce desta funcao pura.
+  const statusPresent = latest !== expected && statusSuffix.test(latest);
+  const sendingStatus = statusPresent
+    && /(?:ainda enviando|enviando|sending)/i.test(latest);
+  const failedStatus = statusPresent && !sendingStatus;
+  const domPresent = conversationAdvanced && messageMatchesLastUserTurn
+    && conversationBindingPreserved;
+  const deliveryConfirmed = Boolean(composerCleared) && domPresent
+    && !statusPresent;
+  const sent = deliveryConfirmed;
+  return { sent, domPresent, deliveryConfirmed, accepted: false,
+    sendingStatus, failedStatus, conversationAdvanced,
+    messageMatchesLastUserTurn, conversationBindingPreserved };
 }
 
 /**
@@ -272,6 +284,35 @@ export function observeTurns(document) {
     messageId: turn.messageId,
     turnKey: turn.turnKey,
   }));
+}
+
+/**
+ * Ack de missao presente no DOM? Serializado para a pagina com
+ * .toString(), entao autocontido. O envelope do usuario contem o
+ * marcador (instrucao de ack), logo "body contem marcador e bolha do
+ * usuario nao" nunca dispara em painel Muse (#629, ack tardio 3/3 sem
+ * reconciliar): conta ocorrencias. Ack existe se algum turno de
+ * assistente carrega o marcador, ou se o corpo tem mais ocorrencias
+ * do que bolhas do usuario + composer somados (ocorrencia fora do
+ * texto que nos mesmos enviamos so pode ser a resposta).
+ */
+export function detectAckMarker({
+  marker, assistantTexts = [], bodyText = '', userText = '',
+  composerText = '',
+} = {}) {
+  if (!marker || typeof marker !== 'string') return false;
+  const count = (text) => {
+    const haystack = String(text || '');
+    let total = 0;
+    let index = haystack.indexOf(marker);
+    while (index !== -1) {
+      total += 1;
+      index = haystack.indexOf(marker, index + marker.length);
+    }
+    return total;
+  };
+  if ((assistantTexts || []).some(text => count(text) > 0)) return true;
+  return count(bodyText) > count(userText) + count(composerText);
 }
 
 /**
