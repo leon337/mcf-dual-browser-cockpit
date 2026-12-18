@@ -155,6 +155,7 @@ function normalizeEntry(raw) {
   return {
     missionId,
     agent,
+    agentId: agent,
     profileId,
     paneId,
     // /thread/new nao e thread reabrivel e nunca sobrescreve a registrada.
@@ -554,9 +555,22 @@ export function resolveAgentPane({ panes = [], target, missionId = null } = {}) 
  * Idempotente: mensagem que ja carrega o cabecalho da mesma missao
  * nao ganha um segundo cabecalho.
  */
+const KNOWN_SENDERS = Object.freeze([
+  ...Object.keys(AGENT_PROFILES), 'leandro',
+]);
+/** Remetente valido: agente conhecido ou Leandro; nunca texto livre. */
+export function validateSender(from) {
+  if (from == null || from === '') return { ok: true, sender: null };
+  const slug = normalizeAgent(from);
+  if (!slug || !KNOWN_SENDERS.includes(slug)) {
+    return { ok: false, error: 'invalid_sender', from: String(from).slice(0, 80) };
+  }
+  return { ok: true, sender: agentDisplayName(slug) ?? slug, agentId: slug };
+}
+
 export function buildMissionEnvelope({
   from = null, missionId, originThreadUrl = null, originPaneId = null,
-  message,
+  message, ackMarker = null,
 } = {}) {
   const mission = normalizeMissionId(missionId);
   const text = typeof message === 'string' ? message : '';
@@ -579,6 +593,9 @@ export function buildMissionEnvelope({
     `Missão: #${mission}`,
     `Thread de origem: ${origin ?? `thread da missão #${mission} (responder nesta thread)`}`,
     'Responder em: thread de origem da missão (não na conversa principal)',
+    ...(ackMarker ? [
+      `Ack obrigatório: responda primeiro só com o marcador ${ackMarker} e depois execute.`,
+    ] : []),
     '---',
     text,
   ];

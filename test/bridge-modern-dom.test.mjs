@@ -37,7 +37,7 @@ function harness({actualText='nova mensagem',currentUrl=OLD_URL,modern=true}={})
       return {ok:true};
     },
   };
-  const bridge=new LocalAgentBridge({getWorkspaceWebContents:()=>wc,getPaneWebContents:()=>wc,
+  const bridge=new LocalAgentBridge({ wakeBeforeSend: false,getWorkspaceWebContents:()=>wc,getPaneWebContents:()=>wc,
     captureDir:'/tmp',instanceId:'test',messageComposerReadyTimeoutMs:30,
     messageComposerReadyPollMs:1});
   return {bridge,get state(){return {clicks,inserts,verifierRuns,proof}}};

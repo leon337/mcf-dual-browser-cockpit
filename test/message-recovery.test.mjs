@@ -110,7 +110,7 @@ test('stop recovery is never automatic; it needs user confirmation and matching 
         fingerprint: 'fixed-sample', thinkingVisible: active };
     },
   };
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => wc,
     getPaneWebContents: pane => pane === 'workspace' ? wc : null,
     captureDir: '/tmp', instanceId: 'test',
@@ -245,7 +245,7 @@ test('HTTP recovery endpoints require instance auth and explicit confirmation', 
       fingerprint: 'current', thinkingVisible: true,
     }),
   };
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => wc,
     getPaneWebContents: pane => pane === 'workspace' ? wc : null,
     captureDir: '/tmp', instanceId: 'qa',
@@ -292,9 +292,13 @@ test('delivery verification: short message quoted in another bubble does not con
   // Quoted short text inside a different turn: not delivery.
   assert.equal(verify('yes',
     'The previous message said yes, but that is not what I asked.').sent, false);
-  // Exact short bubble confirms, with or without transient status.
+  // Exact short bubble confirms only without sending status (P0 #629).
   assert.equal(verify('RECEBIDO', 'RECEBIDO').sent, true);
-  assert.equal(verify('RECEBIDO', 'RECEBIDO Ainda enviando').sent, true);
+  const sending = verify('RECEBIDO', 'RECEBIDO Ainda enviando');
+  assert.equal(sending.domPresent, true);
+  assert.equal(sending.deliveryConfirmed, false);
+  assert.equal(sending.sendingStatus, true);
+  assert.equal(sending.sent, false);
   // Long message: rendered middle may differ, head/tail anchored.
   const long = 'Objetivo: ' + 'x'.repeat(80) + ' fim da mensagem longa.';
   const rendered = long.slice(0, 60) + ' [markdown] ' + long.slice(-60);
@@ -302,7 +306,7 @@ test('delivery verification: short message quoted in another bubble does not con
   assert.equal(verify(long, 'citando: ' + rendered).sent, false);
 });
 
-test('#614 bug 3: bubble status suffix never blocks delivery confirmation', () => {
+test('P0 #629: bubble status suffix is domPresent, never deliveryConfirmed', () => {
   const url = 'https://muse.ai/thread/abc';
   const baseline = { url, userMessageCount: 1, lastUserSignature: 'a' };
   const verify = (expectedMessage, lastUserText) => verifyUserTurnDelivery({
@@ -314,16 +318,22 @@ test('#614 bug 3: bubble status suffix never blocks delivery confirmation', () =
     + 'Instrucoes Afirmativas: responda somente OK-614-CARLOS. '
     + 'Instrucoes Negativas: nenhuma outra acao; nao reenvie.';
   // Exact statuses observed live in the Carlos pane (#614 matrix).
-  assert.equal(verify(long, long + ' Ainda enviando').sent, true);
-  assert.equal(verify(long, long + ' Entrega não confirmada Mensagem').sent, true);
-  assert.equal(verify('RECEBIDO', 'RECEBIDO Entrega não confirmada Mensagem').sent, true);
+  for (const suffix of [' Ainda enviando', ' Entrega não confirmada Mensagem']) {
+    const r = verify(long, long + suffix);
+    assert.equal(r.domPresent, true);
+    assert.equal(r.deliveryConfirmed, false);
+    assert.equal(r.sent, false);
+  }
+  assert.equal(verify('RECEBIDO', 'RECEBIDO Entrega não confirmada Mensagem').sent, false);
   // A different turn merely ending with a status does not confirm.
   assert.equal(verify(long, 'outra mensagem qualquer Entrega não confirmada Mensagem').sent, false);
   // Message that itself ends with the status words still confirms exact.
   assert.equal(verify('status: ainda enviando', 'status: ainda enviando').sent, true);
   // Speaker-label prefix in the bubble innerText (Carlos live, rodada 2).
   assert.equal(verify(long, 'Você: ' + long).sent, true);
-  assert.equal(verify(long, 'Você: ' + long + ' Ainda enviando').sent, true);
+  const labelled = verify(long, 'Você: ' + long + ' Ainda enviando');
+  assert.equal(labelled.domPresent, true);
+  assert.equal(labelled.deliveryConfirmed, false);
 });
 
 function fakeSendWc(state) {
@@ -339,7 +349,7 @@ function fakeSendWc(state) {
           visibility: state.visible ? 'visible' : 'hidden' };
       }
       if (script.includes('MCF_MESSAGE_COMPOSER_READINESS')) {
-        return { ok: true, composerPresent: true, composerEditable: true,
+        return { ok: true, composerPresent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false, composerEditable: true,
           generationActive: false, stopControl: null };
       }
       if (script.includes('const enforceChatMode')) {
@@ -348,7 +358,7 @@ function fakeSendWc(state) {
           lastUserSignature: 'a', lastAssistantMessageId: null } };
       }
       if (script.includes('MCF_MESSAGE_INSERT_VERIFICATION')) {
-        return { ok: true, composerPresent: true, actualLength: 10, expectedLength: 10 };
+        return { ok: true, composerPresent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false, actualLength: 10, expectedLength: 10 };
       }
       if (script.includes('chat_send_control_not_found')) {
         state.submits += 1;
@@ -361,7 +371,7 @@ function fakeSendWc(state) {
       if (script.includes('conversationAdvanced')) {
         return { ok: true, composerCleared: true, conversationAdvanced: true,
           messageMatchesLastUserTurn: true, conversationBindingPreserved: true,
-          sent: true, url: 'https://muse.ai/thread/abc',
+          sent: true, domPresent: true, deliveryConfirmed: true, sendingStatus: false, url: 'https://muse.ai/thread/abc',
           userMessageCount: 2, lastUserMessageId: null,
           lastAssistantMessageId: null, baselineLastAssistantMessageId: null };
       }
@@ -374,7 +384,7 @@ test('#614 bug 1: suspended pane is resumed in background before wc lookup and s
   const state = { visible: false, inserts: 0, submits: 0, live: false,
     prepared: 0, restored: 0, focusCalls: 0 };
   const wc = fakeSendWc(state);
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => null,
     // Suspended: no webContents until background prepare resumes it.
     getPaneWebContents: () => state.live ? wc : null,
@@ -404,7 +414,7 @@ test('#614 bug 2: hidden off-stage pane gets real bounds in background and sends
   const state = { visible: false, inserts: 0, submits: 0, live: true,
     prepared: 0, restored: 0, focusCalls: 0 };
   const wc = fakeSendWc(state);
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     getWorkspaceWebContents: () => null,
     getPaneWebContents: () => wc,
     listPanes: () => [{ id: 'pane-sofia', profileId: 'muse-leonardo-paulo', suspended: false }],

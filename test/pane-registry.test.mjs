@@ -15,14 +15,16 @@ function pane(id, options = {}) {
   };
 }
 
-test('supports up to 16 panes, stable IDs and legacy aliases', () => {
+test('supports up to 16 panes, stable IDs and no legacy sofia/emily aliases (P0 #629)', () => {
   const r = registry();
   const ids = ['chat', 'workspace', ...Array.from({ length: MAX_PANES_PER_INSTANCE - 2 }, (_, i) => `pane-${i + 3}`)];
   for (const id of ids) r.register(pane(id, { provider: id.startsWith('pane-') ? 'web' : undefined }));
   assert.equal(r.list().length, MAX_PANES_PER_INSTANCE);
   assert.equal(MAX_PANES_PER_INSTANCE, 16);
-  assert.equal(r.resolveId('Emilly'), 'chat');
-  assert.equal(r.resolveId('sofia'), 'workspace');
+  assert.equal(r.resolveId('Emilly'), null);
+  assert.equal(r.resolveId('emily'), null);
+  assert.equal(r.resolveId('sofia'), null);
+  assert.equal(r.resolveId('sophia'), null);
   assert.equal(r.resolveId('PANE-3'), 'pane-3');
   assert.ok(r.getWebContents('pane-16'));
   assert.throws(() => r.register(pane('pane-17', { provider: 'web' })), /pane_limit_reached/);
@@ -68,7 +70,7 @@ test('rejects profile reuse across providers and invalid identity', () => {
 test('snapshot excludes browser objects, content, cookies and credentials', () => {
   const r = registry();
   const d = r.register(pane('chat'));
-  assert.deepEqual(Object.keys(d), ['instanceId', 'id', 'provider', 'profileId', 'label', 'initialUrl', 'suspended', 'missionId', 'agent', 'available']);
+  assert.deepEqual(Object.keys(d), ['instanceId', 'id', 'provider', 'profileId', 'label', 'initialUrl', 'suspended', 'missionId', 'agent', 'agentId', 'available']);
   assert.equal(JSON.stringify(r.list()).includes('webContents'), false);
 });
 

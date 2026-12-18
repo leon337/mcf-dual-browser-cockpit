@@ -115,10 +115,22 @@ export function verifyUserTurnDelivery({
       || (gemini && latestClean.endsWith(' ' + expected))
       || (expected.length > 60
         && latestClean.startsWith(head) && latestClean.endsWith(tail)));
-  const sent = Boolean(composerCleared) && conversationAdvanced
-    && messageMatchesLastUserTurn && conversationBindingPreserved;
-  return { sent, conversationAdvanced, messageMatchesLastUserTurn,
-    conversationBindingPreserved };
+  // P0 #629: tres estados distintos. domPresent = bolha otimista no DOM
+  // (pode estar "Ainda enviando", nunca aceita). deliveryConfirmed exige
+  // ausencia de status de envio/falha. accepted exige evidencia externa
+  // (geracao, turno assistente ou ack) e nunca nasce desta funcao pura.
+  const statusPresent = latest !== expected && statusSuffix.test(latest);
+  const sendingStatus = statusPresent
+    && /(?:ainda enviando|enviando|sending)/i.test(latest);
+  const failedStatus = statusPresent && !sendingStatus;
+  const domPresent = conversationAdvanced && messageMatchesLastUserTurn
+    && conversationBindingPreserved;
+  const deliveryConfirmed = Boolean(composerCleared) && domPresent
+    && !statusPresent;
+  const sent = deliveryConfirmed;
+  return { sent, domPresent, deliveryConfirmed, accepted: false,
+    sendingStatus, failedStatus, conversationAdvanced,
+    messageMatchesLastUserTurn, conversationBindingPreserved };
 }
 
 /**

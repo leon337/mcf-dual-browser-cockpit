@@ -12,7 +12,7 @@ function makeBridge() {
   const activity = [];
   let seq = 1;
 
-  const bridge = new LocalAgentBridge({
+  const bridge = new LocalAgentBridge({ wakeBeforeSend: false,
     port: 0,
     instanceId: 'test-stage',
     getWebContents: () => null,

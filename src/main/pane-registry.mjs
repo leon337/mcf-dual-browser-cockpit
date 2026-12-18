@@ -6,12 +6,9 @@ export const MAX_PANES_PER_INSTANCE = 16;
 export const SUPPORTED_PROVIDERS = Object.freeze(['chatgpt', 'gemini', 'web']);
 export const SHARED_WORKSPACE_PARTITION = 'persist:mcf-workspace';
 const PANE_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
-const LEGACY_ALIASES = Object.freeze({
-  emilly: 'chat',
-  emily: 'chat',
-  sophia: 'workspace',
-  sofia: 'workspace',
-});
+// P0 #629: aliases legados sofia->workspace / emily->chat removidos.
+// Identidade e o perfil isolado; nome de agente nunca resolve para o
+// painel core de outro servico (Gemini/ChatGPT).
 
 const MISSION_ID = /^\d{1,7}$/;
 const AGENT_SLUG = /^[a-z][a-z0-9-]{0,47}$/;
@@ -75,8 +72,7 @@ export class PaneRegistry {
   resolveId(requested) {
     if (typeof requested !== 'string') return null;
     const id = requested.trim().toLowerCase();
-    const resolved = LEGACY_ALIASES[id] ?? id;
-    return this.#panes.has(resolved) ? resolved : null;
+    return this.#panes.has(id) ? id : null;
   }
 
   getWebContents(requested) {
@@ -102,6 +98,7 @@ export class PaneRegistry {
       suspended: suspended === true,
       missionId: missionId ?? null,
       agent: agent ?? null,
+      agentId: agent ?? null,
       available: Boolean(wc && !wc.isDestroyed?.()),
     });
   }

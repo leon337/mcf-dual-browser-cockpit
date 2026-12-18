@@ -32,7 +32,7 @@ import {
 } from './dom-probes/composer.mjs';
 import { wakeBeforeSend as runWakeBeforeSend } from './wake-before-send.mjs';
 import {
-  buildMissionEnvelope, normalizeAgent, normalizeMissionId,
+  buildMissionEnvelope, normalizeAgent, normalizeMissionId, validateSender,
 } from './mission-sessions.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -78,6 +78,8 @@ export class LocalAgentBridge {
     messageComposerReadyPollMs = 250,
     messageVerifyAttempts = 100,
     messageVerifyPollMs = 150,
+    missionAckTimeoutMs = 120000,
+    missionAckPollMs = 1000,
     // Wake-before-send (#614): objeto sobrescreve WAKE_DEFAULTS;
     // false desliga o passo (kill switch), null usa os defaults.
     wakeBeforeSend = null,
@@ -141,6 +143,10 @@ export class LocalAgentBridge {
     this.messageVerifyPollMs = Number.isFinite(messageVerifyPollMs)
       ? Math.max(1, Number(messageVerifyPollMs))
       : 150;
+    this.missionAckTimeoutMs = Number.isFinite(missionAckTimeoutMs)
+      ? Math.max(0, Number(missionAckTimeoutMs)) : 120000;
+    this.missionAckPollMs = Number.isFinite(missionAckPollMs)
+      ? Math.max(1, Number(missionAckPollMs)) : 1000;
     this.wakeBeforeSendConfig = wakeBeforeSend === false
       ? false
       : (wakeBeforeSend && typeof wakeBeforeSend === 'object' ? wakeBeforeSend : {});
@@ -455,12 +461,12 @@ export class LocalAgentBridge {
     return { ok: true, pane: resolved.pane, wc: resolved.wc };
   }
 
-  async sendMessage(target, message) {
+  async sendMessage(target, message, options = {}) {
     const pane = normalizePaneTarget(target);
     const normalizedMessage = messageInput({ message });
     if (!pane) return { ok: false, error: 'valid_message_target_required' };
     if (!normalizedMessage) return { ok: false, error: 'valid_message_required' };
-    return this.#sendMessage(pane, normalizedMessage);
+    return this.#sendMessage(pane, normalizedMessage, options);
   }
 
   async getGenerationStatus(target) {
@@ -564,16 +570,39 @@ export class LocalAgentBridge {
         || document.querySelector('textarea')
         || document.querySelector('[contenteditable="true"]');
       const composerCleared = !composer || !String(composer.innerText || composer.value || '').trim();
-      return verify({
+      const check = verify({
         pane: domPane, baseline, observation: observe(document, domPane),
         expectedMessage, composerCleared, url: location.href,
       });
+      const ackMarker = ${JSON.stringify(pending.ackMarker ?? null)};
+      let ackPresent = false;
+      if (ackMarker) {
+        const observeTurnNodes = ${observeTurnNodes.toString()};
+        const observeTurns = ${observeTurns.toString()};
+        ackPresent = observeTurns(document)
+          .filter(turn => turn.role === 'assistant')
+          .some(turn => String(turn.text || '').includes(ackMarker));
+        if (!ackPresent) {
+          const userText = [...document.querySelectorAll('[data-user-message-bubble], .bg-chat-user-bubble')]
+            .map(node => String(node.innerText || '')).join(String.fromCharCode(10));
+          ackPresent = String(document.body?.innerText || '').includes(ackMarker)
+            && !userText.includes(ackMarker);
+        }
+      }
+      return { ...check, ackPresent };
     })()`, true).catch(() => null);
-    if (probe?.sent) {
+    const states = {
+      domPresent: probe?.domPresent === true,
+      deliveryConfirmed: probe?.deliveryConfirmed === true,
+      sendingStatus: probe?.sendingStatus === true,
+      accepted: probe?.ackPresent === true,
+      ackMarker: pending.ackMarker ?? null,
+    };
+    if (probe?.deliveryConfirmed && (!pending.ackMarker || probe?.ackPresent)) {
       this.uncertainMessageSends.delete(pane);
-      return { pending: false, confirmed: true, recovered: true };
+      return { pending: false, confirmed: true, recovered: true, ...states };
     }
-    return { pending: true, confirmed: false };
+    return { pending: true, confirmed: false, ...states };
   }
 
   // Reconcilia sozinho em segundo plano: painel nao fica travado
@@ -746,7 +775,7 @@ export class LocalAgentBridge {
     return wake;
   }
 
-  async #sendMessage(target, message) {
+  async #sendMessage(target, message, options = {}) {
     const { pane } = this.#paneWebContents(target);
     if (!pane) return { ok: false, error: 'invalid_message_target' };
     // Retoma suspenso e da bounds reais fora do palco ANTES de obter o
@@ -754,11 +783,14 @@ export class LocalAgentBridge {
     return this.#withBackgroundPane(pane, (wc, prepared) => {
       if (!wc) return { ok: false, pane, error: 'message_target_unavailable',
         backgroundPrepared: prepared ?? null };
-      return this.#sendMessagePrepared(pane, message, wc, prepared);
+      return this.#sendMessagePrepared(pane, message, wc, prepared, options);
     });
   }
 
-  async #sendMessagePrepared(pane, message, wc, backgroundPrepared = null) {
+  async #sendMessagePrepared(pane, message, wc, backgroundPrepared = null, options = {}) {
+    const requireAck = options?.requireAck === true;
+    const ackMarker = typeof options?.ackMarker === 'string' && options.ackMarker
+      ? options.ackMarker : null;
     if (typeof wc.executeJavaScript !== 'function' || typeof wc.insertText !== 'function') {
       return { ok: false, pane, error: 'message_transport_unavailable' };
     }
@@ -767,7 +799,8 @@ export class LocalAgentBridge {
     if (unresolved) {
       const recovery = await this.#reconcilePendingMessage(pane, wc);
       if (recovery.confirmed && unresolved.message === message) {
-        return { ok: true, pane, deliveryConfirmed: true, recovered: true,
+        return { ok: true, pane, domPresent: true, deliveryConfirmed: true,
+          accepted: recovery.accepted === true, recovered: true,
           resent: false, url: wc.getURL?.() || null };
       }
       if (recovery.pending) {
@@ -987,6 +1020,7 @@ export class LocalAgentBridge {
     const baselineLastAssistantMessageId = prepared?.baseline?.lastAssistantMessageId ?? null;
 
     let verification = null;
+    const verifyStartedAt = Date.now();
     // Web panes (Muse) navigate/render the new turn slower than the old
     // 20x150ms window; success breaks out early, so wait as long as Gemini.
     // Janela padrao 100x150ms = 15s: alem disso e "sempre enviando" e o
@@ -1028,19 +1062,49 @@ export class LocalAgentBridge {
           composerCleared,
           url,
         });
-        const { sent, conversationAdvanced, messageMatchesLastUserTurn,
+        const { sent, domPresent, deliveryConfirmed, sendingStatus,
+          failedStatus, conversationAdvanced, messageMatchesLastUserTurn,
           conversationBindingPreserved } = check;
-        // Status transiente da bolha ("Ainda enviando") como booleano de
-        // diagnostico, sem devolver texto da conversa (#614).
-        const sendingStatus = /(?:ainda enviando|enviando(?:\\.\\.\\.|…)|sending(?:\\.\\.\\.|…))\\s*(?:mensagem)?$/i
-          .test(String(observation.lastUserText || ''));
+        const isStopControl = ${isGenerationStopControl.toString()};
+        const generationActive = [...document.querySelectorAll('button')]
+          .some(button => isStopControl({
+            ariaLabel: button.getAttribute('aria-label'),
+            testId: button.getAttribute('data-testid'),
+            title: button.title,
+            text: button.innerText,
+          }));
+        const assistantAdvanced = Boolean(lastAssistantMessageId)
+          && lastAssistantMessageId !== baselineLastAssistantMessageId;
+        const ackMarker = ${JSON.stringify(ackMarker)};
+        let ackPresent = false;
+        if (ackMarker) {
+          ackPresent = assistantMessages
+            .some(turn => String(turn.text || '').includes(ackMarker));
+          if (!ackPresent) {
+            const userText = [...document.querySelectorAll('[data-user-message-bubble], .bg-chat-user-bubble')]
+              .map(node => String(node.innerText || '')).join(String.fromCharCode(10));
+            ackPresent = String(document.body?.innerText || '').includes(ackMarker)
+              && !userText.includes(ackMarker);
+          }
+        }
+        const accepted = ackPresent || generationActive || assistantAdvanced;
         return {
           ok: true,
           composerCleared,
           conversationAdvanced,
           messageMatchesLastUserTurn,
           conversationBindingPreserved,
+          domPresent,
+          deliveryConfirmed,
           sendingStatus,
+          failedStatus,
+          generationActive,
+          assistantAdvanced,
+          ackPresent,
+          accepted,
+          acceptanceEvidence: ackPresent ? 'ack_marker'
+            : generationActive ? 'generation_active'
+            : assistantAdvanced ? 'assistant_turn' : null,
           sent,
           url,
           userMessageCount: observation.userMessageCount,
@@ -1049,14 +1113,44 @@ export class LocalAgentBridge {
           baselineLastAssistantMessageId,
         };
       })()`, true).catch(() => null);
-      if (verification?.sent && verification?.messageMatchesLastUserTurn === true) break;
+      // P0 #629: bolha "Ainda enviando" nunca encerra como sucesso;
+      // relay de missao so encerra com ack aceito. A janela de ack
+      // estende a verificacao alem da janela de entrega.
+      if (verification?.deliveryConfirmed
+          && (!requireAck || verification?.ackPresent)) break;
+      if (verification?.deliveryConfirmed && requireAck
+          && attempt >= this.messageVerifyAttempts - 1
+          && Date.now() - verifyStartedAt < this.missionAckTimeoutMs) {
+        await new Promise(resolve => setTimeout(resolve, this.missionAckPollMs));
+        attempt -= 1;
+      }
     }
 
-    if (!verification?.sent || verification?.messageMatchesLastUserTurn !== true) {
+    if (verification?.deliveryConfirmed && requireAck && !verification?.ackPresent) {
+      this.uncertainMessageSends.set(pane, {
+        message, baseline: prepared.baseline, observedAt: Date.now(), ackMarker,
+      });
+      this.#scheduleAutoReconcile(pane, wc);
+      return {
+        ok: false, pane, error: 'mission_ack_not_received',
+        retrySafe: false, recoveryRequired: true, resent: false,
+        domPresent: true, deliveryConfirmed: true, accepted: false,
+        sendingStatus: false, ackMarker, wake,
+        diagnosis: {
+          stuckSending: false, messagePresentInPane: true,
+          pendingReconciliation: true, autoReconcileScheduled: true,
+          nextStep: 'do_not_resend; check message-recovery for ack',
+        },
+        verification,
+      };
+    }
+
+    if (!verification?.deliveryConfirmed
+        || verification?.messageMatchesLastUserTurn !== true) {
       // A click may have reached Gemini even if its Angular view updated too
       // late to confirm. Never blindly resend a possibly delivered message.
       this.uncertainMessageSends.set(pane, {
-        message, baseline: prepared.baseline, observedAt: Date.now(),
+        message, baseline: prepared.baseline, observedAt: Date.now(), ackMarker,
       });
       this.#scheduleAutoReconcile(pane, wc);
       const cleanup = await this.#cleanupComposerDraft(wc);
@@ -1064,6 +1158,10 @@ export class LocalAgentBridge {
         ok: false,
         pane,
         error: 'message_send_unconfirmed',
+        domPresent: verification?.domPresent === true,
+        deliveryConfirmed: false,
+        accepted: false,
+        sendingStatus: verification?.sendingStatus === true,
         retrySafe: false,
         recoveryRequired: true,
         resent: false,
@@ -1135,7 +1233,12 @@ export class LocalAgentBridge {
       ok: true,
       pane,
       method: sent.method ?? null,
+      domPresent: true,
       deliveryConfirmed: true,
+      accepted: verification.accepted === true,
+      acceptanceEvidence: verification.acceptanceEvidence ?? null,
+      sendingStatus: false,
+      ackMarker,
       wake,
       backgroundPrepared: backgroundPrepared ? {
         wasSuspended: backgroundPrepared.wasSuspended === true,
@@ -1697,6 +1800,12 @@ export class LocalAgentBridge {
         // thread do par e o envelope carrega missao + thread de origem.
         let missionInfo = null;
         let missionMessage = null;
+        let missionAckMarker = null;
+        const senderCheck = validateSender(body?.from ?? null);
+        if (!senderCheck.ok) {
+          return json(res, 400, { ok: false, error: 'invalid_sender',
+            message: '--from deve ser agente conhecido ou Leandro' });
+        }
         if (body?.missionId != null || body?.mission != null) {
           // Validar antes de abrir/suspender qualquer painel (R1 M2).
           if (body?.pane != null) {
@@ -1722,13 +1831,17 @@ export class LocalAgentBridge {
           missionInfo = opened;
           body.pane = opened.paneId;
           const rawMessage = messageInput(body);
+          // P0 #629: relay de missao exige ack com marcador unico.
+          missionAckMarker = body.requireAck === false ? null
+            : `OK-${opened.missionId}-${String(opened.agent).toUpperCase()}-${randomBytes(4).toString('hex').toUpperCase()}`;
           if (rawMessage) {
             missionMessage = buildMissionEnvelope({
-              from: body.from ?? null,
+              from: senderCheck.sender ?? body.from ?? null,
               missionId: opened.missionId,
               originThreadUrl: body.originThreadUrl ?? null,
               originPaneId: body.originPaneId ?? body.originPane ?? null,
               message: rawMessage,
+              ackMarker: missionAckMarker,
             });
           }
         }
@@ -1750,7 +1863,9 @@ export class LocalAgentBridge {
             });
           }
         }
-        const result = await this.#sendMessage(pane, message);
+        const result = await this.#sendMessage(pane, message, {
+          requireAck: Boolean(missionAckMarker), ackMarker: missionAckMarker,
+        });
         const status = result.ok ? 200 : result.error === 'rate_limit_hard_block' ? 429 : 422;
         return json(res, status, missionInfo
           ? { ...result, mission: {
@@ -1758,6 +1873,8 @@ export class LocalAgentBridge {
             paneId: missionInfo.paneId, action: missionInfo.action,
             reused: missionInfo.action === 'reuse',
             wake: missionInfo.wake === true, label: missionInfo.label,
+            agentId: missionInfo.agent, threadUrl: missionInfo.threadUrl ?? null,
+            ackMarker: missionAckMarker,
           } }
           : result);
       }

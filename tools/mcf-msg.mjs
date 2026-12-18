@@ -26,6 +26,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   AGENT_PROFILES, normalizeMissionId, profileForAgent, resolveAgentPane,
+  validateSender,
 } from '../src/main/mission-sessions.mjs';
 
 // Identidade do agente é o profileId canônico do painel (missão #614):
@@ -54,6 +55,14 @@ export function parseArgs(argv) {
       // Token --algo dentro do texto da mensagem e literal, nao flag.
       positional.push(arg);
     }
+  }
+  if (flags.from != null) {
+    const sender = validateSender(flags.from);
+    if (!sender.ok) {
+      throw new Error(`--from inválido: ${flags.from} `
+        + '(deve ser agente conhecido ou Leandro; identidade não é texto livre)');
+    }
+    flags.from = sender.sender;
   }
   if (flags.mission != null) {
     const missionId = normalizeMissionId(flags.mission);

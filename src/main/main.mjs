@@ -2549,11 +2549,11 @@ function createAdditionalPane(input = {}) {
     });
     viewState[id] = { url, title: label, loading: true, canGoBack: false, canGoForward: false };
     syncStageOrder();
-    if (input.focus !== false) {
+    // P0 #629: abertura sem palco/foco por padrao; promover so com
+    // focus:true explicito (abrir painel nao rouba a tela do Leandro).
+    if (input.focus === true) {
       stagePaneOrder = [id, ...stagePaneOrder.filter(item => item !== id)];
-    }
-    if (input.fromAgent) {
-      agentActivePaneId = id;
+      if (input.fromAgent) agentActivePaneId = id;
     }
     updateViewBounds();
     scheduleRuntimeStatePersist();
