@@ -41,6 +41,10 @@ export function observeUserTurns(document, pane) {
     || null;
   return {
     userMessageCount: turns.length,
+    // Recent user turns, oldest first: reconciliation must find the
+    // expected bubble even when a later user turn (e.g. a permission
+    // click like "Sempre permitir") superseded it as the latest (#639).
+    userTexts: turns.slice(-20).map(turn => turn.text),
     lastUserMessageId,
     lastUserSignature: text ? text.length + ':' + (hash >>> 0).toString(16) : null,
     lastUserText: text,
@@ -109,19 +113,44 @@ export function verifyUserTurnDelivery({
   latestClean = latestClean.replace(/^(?:você|voce|you):\s*/i, '');
   const head = expected.slice(0, 60);
   const tail = expected.length > 60 ? expected.slice(-60) : expected;
-  const messageMatchesLastUserTurn = Boolean(expected)
-    && (latest === expected
-      || latestClean === expected
-      || (gemini && latestClean.endsWith(' ' + expected))
-      || (expected.length > 60
-        && latestClean.startsWith(head) && latestClean.endsWith(tail)));
+  const cleanTurn = value => {
+    let clean = normalize(value);
+    while (statusSuffix.test(clean)) clean = clean.replace(statusSuffix, '');
+    return clean.replace(/^(?:você|voce|you):\s*/i, '');
+  };
+  const turnMatches = value => {
+    const raw = normalize(value);
+    const clean = cleanTurn(value);
+    return Boolean(expected)
+      && (raw === expected
+        || clean === expected
+        || (gemini && clean.endsWith(' ' + expected))
+        || (expected.length > 60
+          && clean.startsWith(head) && clean.endsWith(tail)));
+  };
+  // Only turns that appeared after the baseline can prove this send.
+  // Checking just the latest turn locks reconciliation forever when
+  // another user turn lands after the expected one (permission click,
+  // manual follow-up): the bubble is in the DOM but never "latest".
+  // Virtualized lists (count flat, signature changed) keep the
+  // latest-only check, so a repeated identical old bubble cannot pass.
+  const observedTexts = Array.isArray(now.userTexts) && now.userTexts.length
+    ? now.userTexts.map(normalize).filter(Boolean) : [latest];
+  const newTurnCount = Number(now.userMessageCount || 0)
+    - Number(before.userMessageCount || 0);
+  const candidateTurns = newTurnCount > 0
+    ? observedTexts.slice(-newTurnCount) : [latest];
+  const matchedTurn = candidateTurns.find(turnMatches) ?? null;
+  const messageMatchesLastUserTurn = matchedTurn !== null;
   // P0 #629: tres estados distintos. domPresent = bolha otimista no DOM
   // (pode estar "Ainda enviando", nunca aceita). deliveryConfirmed exige
   // ausencia de status de envio/falha. accepted exige evidencia externa
   // (geracao, turno assistente ou ack) e nunca nasce desta funcao pura.
-  const statusPresent = latest !== expected && statusSuffix.test(latest);
+  const statusSource = matchedTurn ?? latest;
+  const statusPresent = statusSource !== expected
+    && statusSuffix.test(statusSource);
   const sendingStatus = statusPresent
-    && /(?:ainda enviando|enviando|sending)/i.test(latest);
+    && /(?:ainda enviando|enviando|sending)/i.test(statusSource);
   const failedStatus = statusPresent && !sendingStatus;
   const domPresent = conversationAdvanced && messageMatchesLastUserTurn
     && conversationBindingPreserved;

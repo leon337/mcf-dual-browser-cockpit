@@ -54,6 +54,33 @@ test('Gemini delivery rejects reused bubble, unrelated message, changed conversa
   }
 });
 
+test('reconciliation finds expected bubble superseded by a later user turn (#639)', () => {
+  // Live case: Atlas message landed, then a permission click created a
+  // newer user turn ("Sempre permitir"); latest-only matching locked
+  // the pane in pending forever with domPresent=false.
+  const before = { url: GEMINI, userMessageCount: 1,
+    lastUserSignature: '8:abcdef', lastUserMessageId: null };
+  const observation = { userMessageCount: 3, lastUserSignature: '9:123456',
+    lastUserText: 'Sempre permitir',
+    userTexts: ['pedido anterior', prompt, 'Sempre permitir'] };
+  const verified = verifyUserTurnDelivery({
+    pane: 'workspace', baseline: before, observation, expectedMessage: prompt,
+    composerCleared: true, url: GEMINI,
+  });
+  assert.equal(verified.domPresent, true);
+  assert.equal(verified.deliveryConfirmed, true);
+  assert.equal(verified.sent, true);
+  // The same text only in a pre-baseline turn must not confirm.
+  const stale = verifyUserTurnDelivery({
+    pane: 'workspace', baseline: before, expectedMessage: prompt,
+    composerCleared: true, url: GEMINI,
+    observation: { userMessageCount: 2, lastUserSignature: '9:123456',
+      lastUserText: 'Sempre permitir',
+      userTexts: [prompt, 'Sempre permitir'] },
+  });
+  assert.equal(stale.sent, false);
+});
+
 test('Gemini Parar resposta is correctly detected, never mistaken for send control', () => {
   assert.equal(isGenerationStopControl({ ariaLabel: 'Parar resposta' }), true);
   assert.equal(isGenerationStopControl({ ariaLabel: 'Parar de responder' }), true);
