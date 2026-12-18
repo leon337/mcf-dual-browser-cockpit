@@ -2762,6 +2762,12 @@ async function suspendPane(paneId, { internal = false } = {}) {
     loading: Boolean(wc && !wc.isDestroyed() && wc.isLoading()),
   });
   if (block) return { ok: false, error: block, paneId: id };
+  // B3 (#629): ack de missao pendente/em timeout (espera fora da fila,
+  // bridge nao esta busy) tambem guarda a suspensao — suspender
+  // destruiria o DOM onde o ack tardio seria reconciliado.
+  if (bridge?.hasPendingDelivery?.(id)) {
+    return { ok: false, error: 'pane_pending_ack', paneId: id };
+  }
   const lastUrl = wc && !wc.isDestroyed() ? wc.getURL() : '';
   const view = paneViews.get(id);
   try { if (view) mainWindow?.contentView?.removeChildView(view); } catch {}
@@ -2943,6 +2949,9 @@ function syncMissionSessionsFromPanes() {
         message: `Sessao de missao adotada: ${pane.label} (${pane.id})`,
       });
     }
+    // B2 (#629): campos missionId/agent em perfil nao canonico do
+    // agente nao registram sessao — identidade e o perfil isolado.
+    if (profileForAgent(agent) !== pane.profileId) continue;
     const wc = getPane(pane.id);
     const threadUrl = normalizeThreadUrl(wc?.getURL?.())
       ?? normalizeThreadUrl(pane.initialUrl);
@@ -2988,6 +2997,9 @@ function missionPlannerPanes() {
     visible: visible.has(pane.id),
     maximized: pane.id === stage.maximizedPaneId,
     reconciliationRequired: paneReconciliationRequired(pane.id),
+    // B3 (#629): ack/entrega nao resolvido na bridge guarda o painel
+    // contra suspensao LRU e eviccao do planner.
+    pendingDelivery: bridge?.hasPendingDelivery?.(pane.id) === true,
     loginOpen: [...(paneAuxWindows.get(pane.id) ?? [])]
       .some(win => win && !win.isDestroyed()),
     generationActive: false,

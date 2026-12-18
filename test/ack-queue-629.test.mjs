@@ -168,7 +168,7 @@ test('ack timeout keeps consultable record; late ack reconciles', async t => {
   assert.equal(nav.status, 200);
 });
 
-test('CLI send timeout covers the 120s ack window', () => {
-  assert.ok(SEND_TIMEOUT_MS > 120000);
+test('CLI send timeout covers the 180s ack window', () => {
+  assert.ok(SEND_TIMEOUT_MS > 180000);
   assert.ok(CALL_TIMEOUT_MS >= 30000);
 });

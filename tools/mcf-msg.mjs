@@ -27,7 +27,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   AGENT_PROFILES, normalizeMissionId, profileForAgent, resolveAgentPane,
-  validateSender,
+  validateSender, MISSION_ACK_WINDOW_MS, MISSION_ACK_SEND_TIMEOUT_MS,
+  ACK_STATUS_POLL_WINDOW_MS, ACK_STATUS_POLL_INTERVAL_MS,
 } from '../src/main/mission-sessions.mjs';
 
 // Identidade do agente é o profileId canônico do painel (missão #614):
@@ -35,7 +36,7 @@ import {
 export const AGENTS = AGENT_PROFILES;
 export { profileForAgent, resolveAgentPane };
 
-const VALUE_FLAGS = new Set(['--from', '--mission', '--origin', '--chars']);
+const VALUE_FLAGS = new Set(['--from', '--mission', '--origin', '--chars', '--ack-wait']);
 
 /** Separa flags com valor dos posicionais; flag desconhecida é erro. */
 export function parseArgs(argv) {
@@ -82,11 +83,34 @@ export function ambiguousPaneMessage(result) {
     + `candidatos:\n${lines.join('\n')}`;
 }
 
-// Timeouts compativeis com a janela de ack da bridge (#629): ack de
-// missao pode levar 120s (fora da fila); cliente com 30s nunca via
-// accepted=true. Envio espera 180s; demais chamadas, 30s.
+// Timeouts compativeis com a janela de ack da bridge (#629): janela
+// do servidor 180s (latencia real medida > 120s), cliente de envio
+// 240s, demais chamadas 30s. Constantes em mission-sessions.mjs.
 export const CALL_TIMEOUT_MS = 30000;
-export const SEND_TIMEOUT_MS = 180000;
+export const SEND_TIMEOUT_MS = MISSION_ACK_SEND_TIMEOUT_MS;
+export { MISSION_ACK_WINDOW_MS };
+
+/**
+ * Depois de mission_ack_not_received, quem chamou ainda obtem
+ * accepted=true consultando o status (que re-verifica o DOM e
+ * reconcilia ack tardio), sem reenviar. fetchAck(ackMarker) devolve
+ * o corpo de GET /v1/message-ack. Retorna o ultimo status visto.
+ */
+export async function pollAckStatus(fetchAck, ackMarker, {
+  windowMs = ACK_STATUS_POLL_WINDOW_MS,
+  intervalMs = ACK_STATUS_POLL_INTERVAL_MS,
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  now = () => Date.now(),
+} = {}) {
+  const deadline = now() + Math.max(0, windowMs);
+  let last = null;
+  for (;;) {
+    last = await fetchAck(ackMarker).catch(() => last);
+    if (last?.accepted === true) return last;
+    if (now() >= deadline) return last;
+    await sleep(Math.min(intervalMs, Math.max(0, deadline - now())));
+  }
+}
 
 let bridge = null;
 function loadBridge() {
@@ -168,7 +192,7 @@ async function main() {
           throw new Error(
             `--origin deve ser URL de thread muse.ai ou paneId (recebido: ${origin})`);
         }
-        const { status, data } = await call('POST', '/v1/message', {
+        let { status, data } = await call('POST', '/v1/message', {
           missionId: flags.mission,
           agent,
           profileId: profileForAgent(agent),
@@ -177,6 +201,29 @@ async function main() {
           originPaneId: origin && !origin.startsWith('https://') ? origin : null,
           message,
         }, SEND_TIMEOUT_MS);
+        // Ack tardio (#629): entregue sem ack na janela nao e reenvio;
+        // consultar o status ate accepted=true (padrao +180s;
+        // --ack-wait <segundos>, 0 desliga).
+        const ackWaitSeconds = flags['ack-wait'] != null
+          ? Number(flags['ack-wait']) : null;
+        if (data?.error === 'mission_ack_not_received' && data.ackMarker
+            && ackWaitSeconds !== 0) {
+          const ack = await pollAckStatus(async (marker) => {
+            const reply = await call('GET',
+              `/v1/message-ack?ackMarker=${encodeURIComponent(marker)}`);
+            return reply.data;
+          }, data.ackMarker, {
+            windowMs: Number.isFinite(ackWaitSeconds) && ackWaitSeconds > 0
+              ? ackWaitSeconds * 1000 : ACK_STATUS_POLL_WINDOW_MS,
+          });
+          if (ack?.accepted === true) {
+            status = 200;
+            data = { ...data, ok: true, accepted: true, lateAck: true,
+              ackStatus: ack.status, error: undefined };
+          } else if (ack) {
+            data = { ...data, ackStatus: ack.status ?? null };
+          }
+        }
         console.log(JSON.stringify({ http: status, ...data }, null, 2));
         process.exit(data.ok ? 0 : 2);
       }

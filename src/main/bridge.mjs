@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { LiveAgentEventBus } from './live-agent-events.mjs';
 import { isGenerationStopControl } from './generation-control.mjs';
-import { observeUserTurns, observeTurns, observeTurnNodes, verifyUserTurnDelivery, findSendControl, findClickControl, sampleGenerationDOM, GenerationStallTracker } from './message-dom.mjs';
+import { observeUserTurns, observeTurns, observeTurnNodes, verifyUserTurnDelivery, detectAckMarker, findSendControl, findClickControl, sampleGenerationDOM, GenerationStallTracker } from './message-dom.mjs';
 import { buildRuntimeDiscovery } from './runtime-discovery.mjs';
 import { buildControlCatalog } from './control-catalog.mjs';
 import { AUTH_PROBE_SCRIPT, classifyAuthSurface } from './auth-detector.mjs';
@@ -33,6 +33,7 @@ import {
 import { wakeBeforeSend as runWakeBeforeSend } from './wake-before-send.mjs';
 import {
   buildMissionEnvelope, normalizeAgent, normalizeMissionId, validateSender,
+  MISSION_ACK_WINDOW_MS, MISSION_ACK_BRIDGE_TIMEOUT_MS,
 } from './mission-sessions.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -78,7 +79,7 @@ export class LocalAgentBridge {
     messageComposerReadyPollMs = 250,
     messageVerifyAttempts = 100,
     messageVerifyPollMs = 150,
-    missionAckTimeoutMs = 120000,
+    missionAckTimeoutMs = MISSION_ACK_WINDOW_MS,
     missionAckPollMs = 1000,
     // Wake-before-send (#614): objeto sobrescreve WAKE_DEFAULTS;
     // false desliga o passo (kill switch), null usa os defaults.
@@ -144,7 +145,7 @@ export class LocalAgentBridge {
       ? Math.max(1, Number(messageVerifyPollMs))
       : 150;
     this.missionAckTimeoutMs = Number.isFinite(missionAckTimeoutMs)
-      ? Math.max(0, Number(missionAckTimeoutMs)) : 120000;
+      ? Math.max(0, Number(missionAckTimeoutMs)) : MISSION_ACK_WINDOW_MS;
     this.missionAckPollMs = Number.isFinite(missionAckPollMs)
       ? Math.max(1, Number(missionAckPollMs)) : 1000;
     this.wakeBeforeSendConfig = wakeBeforeSend === false
@@ -181,8 +182,13 @@ export class LocalAgentBridge {
       paused: this.paused,
       busy: this.busy,
       queueDepth: this.mutationQueue.length,
+      // Ack em 'timeout' segue nao resolvido ate reconciliar (#629):
+      // contar so 'pending' escondia ack tardio ainda nao aceito.
       pendingAcks: [...this.messageAcks.values()]
-        .filter(entry => entry.status === 'pending').length,
+        .filter(entry => entry.status !== 'accepted').length,
+      pendingAckPanes: [...new Set([...this.messageAcks.values()]
+        .filter(entry => entry.status !== 'accepted')
+        .map(entry => entry.pane))],
       currentMutation: this.currentMutation,
       host: '127.0.0.1',
       port: this.port,
@@ -293,12 +299,14 @@ export class LocalAgentBridge {
   async #startServer(preferredPort) {
     this.token = randomBytes(24).toString('base64url');
     const server = this.createServer((req, res) => this.#handle(req, res));
-    // Ack de missao pode esperar 120s fora da fila (#629): timeouts de
-    // socket/request menores que isso destruiam a resposta antes de
-    // accepted=true chegar a quem chamou (cliente via timeout ~30s).
-    server.requestTimeout = 240000;
+    // Ack de missao pode esperar a janela inteira fora da fila (#629):
+    // timeouts de socket/request menores que a janela + envio
+    // destruiam a resposta antes de accepted=true chegar a quem
+    // chamou. Constantes coerentes em mission-sessions.mjs.
+    server.requestTimeout = MISSION_ACK_BRIDGE_TIMEOUT_MS;
     server.headersTimeout = 10000;
-    server.setTimeout(240000, socket => socket.destroy());
+    server.setTimeout(MISSION_ACK_BRIDGE_TIMEOUT_MS,
+      socket => socket.destroy());
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(preferredPort, '127.0.0.1', () => resolve());
@@ -572,8 +580,56 @@ export class LocalAgentBridge {
     return entry;
   }
 
+  // Entrega/ack nao resolvido neste painel? Guardas de suspensao e
+  // eviccao do planner consultam isto via main (B3, #629): painel com
+  // ack pendente/em timeout nunca suspende nem evicta.
+  hasPendingDelivery(pane) {
+    if (this.uncertainMessageSends.has(pane)) return true;
+    return [...this.messageAcks.values()]
+      .some(entry => entry.pane === pane && entry.status !== 'accepted');
+  }
+
+  // Sonda direta do marcador no DOM do painel, sem depender de haver
+  // pendente em uncertainMessageSends: ack tardio reconcilia mesmo
+  // depois de acknowledge do operador ou de o pendente ter sido
+  // limpo (#629 — antes o status ficava 'timeout' para sempre).
+  async #probeAckMarker(pane, ackMarker) {
+    if (!ackMarker) return false;
+    const { wc } = this.#paneWebContents(pane);
+    return this.#withBackgroundPane(pane, async (preparedWc) => {
+      const liveWc = preparedWc && !preparedWc.isDestroyed?.()
+        ? preparedWc : wc;
+      if (!liveWc || liveWc.isDestroyed?.()
+          || typeof liveWc.executeJavaScript !== 'function') return false;
+      const found = await liveWc.executeJavaScript(`(() => {
+        const detectAckMarker = ${detectAckMarker.toString()};
+        const observeTurnNodes = ${observeTurnNodes.toString()};
+        const observeTurns = ${observeTurns.toString()};
+        const composer = document.querySelector('#prompt-textarea')
+          || document.querySelector('textarea')
+          || document.querySelector('[contenteditable="true"]');
+        return detectAckMarker({
+          marker: ${JSON.stringify(ackMarker)},
+          assistantTexts: observeTurns(document)
+            .filter(turn => turn.role === 'assistant')
+            .map(turn => String(turn.text || '')),
+          bodyText: String(document.body?.innerText || ''),
+          userText: [...document.querySelectorAll(
+            '[data-user-message-bubble], .bg-chat-user-bubble, '
+            + '[data-message-author-role="user"], user-query-content')]
+            .map(node => String(node.innerText || '')).join('\n'),
+          composerText: composer
+            ? String(composer.innerText || composer.value || '') : '',
+        });
+      })()`, true).catch(() => false);
+      return found === true;
+    }).catch(() => false);
+  }
+
   // Status consultavel do ack (#629): por ackMarker ou ultimo do painel.
-  // Se pendente, reconcilia na hora (leitura, fora da fila de mutacoes).
+  // Se nao aceito, re-verifica o DOM na hora (leitura, fora da fila de
+  // mutacoes): ack tardio vira accepted=true nesta consulta, mesmo sem
+  // pendente registrado.
   async getMessageAckStatus({ ackMarker = null, pane = null } = {}) {
     let entry = ackMarker ? this.messageAcks.get(ackMarker) : null;
     if (!entry && pane) {
@@ -585,6 +641,17 @@ export class LocalAgentBridge {
       const { wc } = this.#paneWebContents(entry.pane);
       await this.#reconcilePendingMessage(entry.pane, wc).catch(() => null);
       entry = this.messageAcks.get(entry.ackMarker) ?? entry;
+      if (entry.status !== 'accepted'
+          && await this.#probeAckMarker(entry.pane, entry.ackMarker)) {
+        if (this.uncertainMessageSends.get(entry.pane)?.ackMarker
+            === entry.ackMarker) {
+          this.uncertainMessageSends.delete(entry.pane);
+        }
+        entry = this.#recordMessageAck(entry.pane, entry.ackMarker, {
+          status: 'accepted', acceptanceEvidence: 'ack_marker_late',
+          domPresent: true, deliveryConfirmed: true,
+        }) ?? entry;
+      }
     }
     return { ok: true, ...entry,
       ackStatusUrl: `/v1/message-ack?ackMarker=${encodeURIComponent(entry.ackMarker)}` };
@@ -625,15 +692,21 @@ export class LocalAgentBridge {
       if (ackMarker) {
         const observeTurnNodes = ${observeTurnNodes.toString()};
         const observeTurns = ${observeTurns.toString()};
-        ackPresent = observeTurns(document)
-          .filter(turn => turn.role === 'assistant')
-          .some(turn => String(turn.text || '').includes(ackMarker));
-        if (!ackPresent) {
-          const userText = [...document.querySelectorAll('[data-user-message-bubble], .bg-chat-user-bubble')]
-            .map(node => String(node.innerText || '')).join(String.fromCharCode(10));
-          ackPresent = String(document.body?.innerText || '').includes(ackMarker)
-            && !userText.includes(ackMarker);
-        }
+        const detectAckMarker = ${detectAckMarker.toString()};
+        ackPresent = detectAckMarker({
+          marker: ackMarker,
+          assistantTexts: observeTurns(document)
+            .filter(turn => turn.role === 'assistant')
+            .map(turn => String(turn.text || '')),
+          bodyText: String(document.body?.innerText || ''),
+          userText: [...document.querySelectorAll(
+            '[data-user-message-bubble], .bg-chat-user-bubble, '
+            + '[data-message-author-role="user"], user-query-content')]
+            .map(node => String(node.innerText || ''))
+            .join(String.fromCharCode(10)),
+          composerText: composer
+            ? String(composer.innerText || composer.value || '') : '',
+        });
       }
       return { ...check, ackPresent };
     })()`, true).catch(() => null);
@@ -644,13 +717,22 @@ export class LocalAgentBridge {
       accepted: probe?.ackPresent === true,
       ackMarker: pending.ackMarker ?? null,
     };
-    if (probe?.deliveryConfirmed && (!pending.ackMarker || probe?.ackPresent)) {
+    // Ack presente aceita por si so (#629): o marcador e unico e so o
+    // destinatario o produz; exigir deliveryConfirmed recalculado
+    // contra o baseline antigo travava ack tardio em 'timeout' mesmo
+    // com o marcador visivel no DOM.
+    if (probe?.ackPresent
+        || (probe?.deliveryConfirmed && !pending.ackMarker)) {
       this.uncertainMessageSends.delete(pane);
       if (pending.ackMarker) {
-        this.#recordMessageAck(pane, pending.ackMarker,
-          { status: 'accepted', acceptanceEvidence: 'ack_marker' });
+        this.#recordMessageAck(pane, pending.ackMarker, {
+          status: 'accepted', acceptanceEvidence: 'ack_marker',
+          domPresent: true, deliveryConfirmed: true,
+        });
       }
-      return { pending: false, confirmed: true, recovered: true, ...states };
+      return { pending: false, confirmed: true, recovered: true,
+        ...states, domPresent: true, deliveryConfirmed: true,
+        accepted: pending.ackMarker ? true : states.accepted };
     }
     return { pending: true, confirmed: false, ...states };
   }
@@ -658,7 +740,9 @@ export class LocalAgentBridge {
   // Reconcilia sozinho em segundo plano: painel nao fica travado
   // esperando humano quando a mensagem chegou atrasada no DOM.
   #scheduleAutoReconcile(pane, wc, tries = 0) {
-    if (tries >= 30 || !this.uncertainMessageSends.has(pane)) return;
+    // 60 x 10s = 10 min: ack tardio alem da janela de envio continua
+    // reconciliando sozinho; a consulta de status re-verifica tambem.
+    if (tries >= 60 || !this.uncertainMessageSends.has(pane)) return;
     const timer = setTimeout(async () => {
       try {
         const state = await this.#reconcilePendingMessage(pane, wc);
@@ -1154,14 +1238,22 @@ export class LocalAgentBridge {
         const ackMarker = ${JSON.stringify(ackMarker)};
         let ackPresent = false;
         if (ackMarker) {
-          ackPresent = assistantMessages
-            .some(turn => String(turn.text || '').includes(ackMarker));
-          if (!ackPresent) {
-            const userText = [...document.querySelectorAll('[data-user-message-bubble], .bg-chat-user-bubble')]
-              .map(node => String(node.innerText || '')).join(String.fromCharCode(10));
-            ackPresent = String(document.body?.innerText || '').includes(ackMarker)
-              && !userText.includes(ackMarker);
-          }
+          // Contagem de ocorrencias (#629): o envelope na bolha do
+          // usuario contem o marcador, entao presenca no body nao
+          // basta nem pode exigir ausencia na bolha do usuario.
+          const detectAckMarker = ${detectAckMarker.toString()};
+          ackPresent = detectAckMarker({
+            marker: ackMarker,
+            assistantTexts: assistantMessages
+              .map(turn => String(turn.text || '')),
+            bodyText: String(document.body?.innerText || ''),
+            userText: [...document.querySelectorAll(
+              '[data-user-message-bubble], .bg-chat-user-bubble, '
+              + '[data-message-author-role="user"], user-query-content')]
+              .map(node => String(node.innerText || ''))
+              .join(String.fromCharCode(10)),
+            composerText: text,
+          });
         }
         const accepted = ackPresent || generationActive || assistantAdvanced;
         return {
@@ -1213,11 +1305,13 @@ export class LocalAgentBridge {
         retrySafe: false, recoveryRequired: true, resent: false,
         domPresent: true, deliveryConfirmed: true, accepted: false,
         sendingStatus: false, ackMarker, wake,
+        ackWindowMs: this.missionAckTimeoutMs,
         ackStatusUrl: `/v1/message-ack?ackMarker=${encodeURIComponent(ackMarker)}`,
         diagnosis: {
           stuckSending: false, messagePresentInPane: true,
           pendingReconciliation: true, autoReconcileScheduled: true,
-          nextStep: 'do_not_resend; check message-recovery for ack',
+          nextStep: 'do_not_resend; poll ackStatusUrl (GET /v1/message-ack) '
+            + 'until accepted=true; late ack reconciles there',
         },
         verification,
       };
@@ -1586,9 +1680,10 @@ export class LocalAgentBridge {
         if (this.paused) return json(res, 423, { ok: false, error: 'automation_paused' });
 
         // Socket sem timeout durante todo o POST (#629): espera de ack
-        // fora da fila pode durar 120s; restaurar 30s destruia a
-        // resposta antes de accepted=true. Restaura ao terminar.
-        const previousSocketTimeout = req.socket?.timeout ?? 240000;
+        // fora da fila pode durar a janela inteira; timeout menor
+        // destruia a resposta antes de accepted=true. Restaura ao fim.
+        const previousSocketTimeout = req.socket?.timeout
+          ?? MISSION_ACK_BRIDGE_TIMEOUT_MS;
         if (req.socket && !req.socket.destroyed) {
           req.socket.setTimeout(0);
           const restoreSocketTimeout = () => {

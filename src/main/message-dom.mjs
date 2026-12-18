@@ -287,6 +287,35 @@ export function observeTurns(document) {
 }
 
 /**
+ * Ack de missao presente no DOM? Serializado para a pagina com
+ * .toString(), entao autocontido. O envelope do usuario contem o
+ * marcador (instrucao de ack), logo "body contem marcador e bolha do
+ * usuario nao" nunca dispara em painel Muse (#629, ack tardio 3/3 sem
+ * reconciliar): conta ocorrencias. Ack existe se algum turno de
+ * assistente carrega o marcador, ou se o corpo tem mais ocorrencias
+ * do que bolhas do usuario + composer somados (ocorrencia fora do
+ * texto que nos mesmos enviamos so pode ser a resposta).
+ */
+export function detectAckMarker({
+  marker, assistantTexts = [], bodyText = '', userText = '',
+  composerText = '',
+} = {}) {
+  if (!marker || typeof marker !== 'string') return false;
+  const count = (text) => {
+    const haystack = String(text || '');
+    let total = 0;
+    let index = haystack.indexOf(marker);
+    while (index !== -1) {
+      total += 1;
+      index = haystack.indexOf(marker, index + marker.length);
+    }
+    return total;
+  };
+  if ((assistantTexts || []).some(text => count(text) > 0)) return true;
+  return count(bodyText) > count(userText) + count(composerText);
+}
+
+/**
  * Find the real send control for a chat composer. Serialized into the page
  * with .toString(), so keep it self-contained.
  *

@@ -15,6 +15,20 @@
  */
 
 export const MISSION_SESSIONS_SCHEMA = 'mcf-cockpit-mission-sessions/v1';
+
+// Janela de ack de missao e timeouts compativeis (#629): latencia real
+// de ack medida ao vivo passou de 120s (3/3 mission_ack_not_received
+// com marcador depois no DOM), entao a janela do servidor e 180s; o
+// cliente de envio espera mais que a janela (240s) e o socket/request
+// da bridge mais que o cliente (300s). Depois da janela, o chamador
+// ainda obtem accepted=true consultando GET /v1/message-ack (status
+// re-verifica o DOM e reconcilia ack tardio) — o CLI faz esse polling
+// por ate ACK_STATUS_POLL_WINDOW_MS apos mission_ack_not_received.
+export const MISSION_ACK_WINDOW_MS = 180000;
+export const MISSION_ACK_SEND_TIMEOUT_MS = 240000;
+export const MISSION_ACK_BRIDGE_TIMEOUT_MS = 300000;
+export const ACK_STATUS_POLL_WINDOW_MS = 180000;
+export const ACK_STATUS_POLL_INTERVAL_MS = 5000;
 export const MISSION_THREAD_NEW_URL = 'https://muse.ai/thread/new';
 
 export const MISSION_PANE_LIMITS = Object.freeze({
@@ -237,7 +251,13 @@ export function createMissionSessionStore(persisted = null) {
 function paneMissionPair(pane) {
   const missionId = normalizeMissionId(pane?.missionId);
   const agent = normalizeAgent(pane?.agent);
-  if (missionId && agent) return { missionId, agent, adopted: false };
+  // B2 (#629): campos missionId/agent sem perfil canonico do agente nao
+  // identificam painel de missao — identidade e o perfil isolado, nunca
+  // o campo/rotulo. Sem isso, painel em perfil alheio (ou agente fora
+  // do catalogo) virava candidato a suspensao/eviccao do par errado.
+  if (missionId && agent && profileForAgent(agent) === pane?.profileId) {
+    return { missionId, agent, adopted: false };
+  }
   const fromLabel = parseMissionPaneLabel(pane?.label);
   // Rotulo legado so adota no perfil canonico do agente: rotulo igual em
   // perfil alheio nao e painel de missao (nunca suspender/fechar alheio).
@@ -322,8 +342,13 @@ export function planMissionSessionOpen({
   if (!mission) return { ok: false, action: 'blocked', error: 'invalid_mission_id' };
   if (!slug) return { ok: false, action: 'blocked', error: 'invalid_agent' };
   const canonicalProfile = profileForAgent(slug);
+  // B2 (#629): agente fora do catalogo nao ganha identidade de um
+  // profileId arbitrario fornecido pelo chamador; sem perfil canonico
+  // nao ha sessao de missao (fail-closed, como no CLI).
+  if (!canonicalProfile) {
+    return { ok: false, action: 'blocked', error: 'agent_profile_unknown', agent: slug };
+  }
   const profile = profileId ?? canonicalProfile;
-  if (!profile) return { ok: false, action: 'blocked', error: 'agent_profile_unknown', agent: slug };
   if (canonicalProfile && profile !== canonicalProfile) {
     return {
       ok: false, action: 'blocked', error: 'profile_agent_mismatch',
@@ -434,8 +459,11 @@ export function planMissionSessionOpen({
       missionSessionKey(item.missionId, item.agent), item,
     ]));
     const evictable = panes
+      // B3 (#629): evictar (fechar) exige as mesmas guardas de suspender
+      // — pendente de entrega/ack, reconciliacao, login, visivel/
+      // maximizado, bastao ou geracao desconhecida nunca evictam.
       .filter(pane => pane?.suspended && !isCorePane(pane) && paneMissionPair(pane)
-        && pane.pinned !== true && pane.holdsBaton !== true)
+        && !suspensionGuarded(pane))
       .map(pane => {
         const pair = paneMissionPair(pane);
         const item = byKey.get(missionSessionKey(pair.missionId, pair.agent));
@@ -582,7 +610,9 @@ export function buildMissionEnvelope({
   }
   const oneLine = (value, limit) => (typeof value === 'string'
     ? value.replace(/[\r\n]+/g, ' ').trim().slice(0, limit) : '');
-  const sender = oneLine(from, 80) || 'Atlas';
+  // B4 (#629): sem remetente identificado, o envelope diz isso — nunca
+  // assume Atlas (identidade nao se presume; --from e validado a parte).
+  const sender = oneLine(from, 80) || 'remetente não identificado';
   const originPane = oneLine(originPaneId, 80);
   const origin = normalizeThreadUrl(originThreadUrl)
     ?? (originPane ? `painel ${originPane}` : null);
