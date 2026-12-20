@@ -439,6 +439,9 @@ export class LedgerShadowObserver {
         const m = marker.match(/msg-[A-Za-z0-9-]+/);
         if (m && ledger.getMessage(m[0])) id = m[0];
       }
+      if (!id && marker && !marker.startsWith('OK-')) {
+        return { shadow: true, status: 'failed_closed', error: 'marker_sem_vinculo' };
+      }
       if (!id) {
         // Ack real sem marker MCF: reconcilia com a entregue nao ackada
         // mais recente enderecada ao pane detectado pela bridge.
