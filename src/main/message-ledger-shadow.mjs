@@ -267,7 +267,7 @@ export class LedgerShadowObserver {
         risk: ['T0', 'T1', 'T2'].includes(envelope.risk) ? envelope.risk : 'T1',
         payload: { body: String(message) },
         respondsTo: envelope.respondsTo,
-        deadline: new Date(this.now() + SHADOW_CONFIG.deadlineMs).toISOString(),
+        deadline: new Date(this.now() + ({ T0: 300_000, T1: 600_000, T2: 1_800_000 }[envelope.risk] || SHADOW_CONFIG.deadlineMs)).toISOString(),
         approvalAuth: envelope.risk === 'T2' ? 'shadow:leandro' : undefined,
       });
       if (sent.status === 'duplicate_suppressed') {
@@ -447,6 +447,7 @@ export class LedgerShadowObserver {
         const pending = ledger.listMessages()
           .filter((x) => x.state === 'delivered_unacked' && x.to_agent === reader)
           .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+        if (pending.length > 1) return { shadow: true, status: 'failed_closed', error: 'ack_ambiguo_multiplas_pendentes' };
         id = pending[0]?.id || null;
       }
       if (!id) return { shadow: true, ignored: 'ack-sem-mensagem-pendente' };
