@@ -268,6 +268,13 @@ export class LedgerShadowObserver {
       return { shadow: true, status: result.status, id };
     } catch (error) {
       this.metrics.errors.push({ where: 'observeAck', error: String(error?.code || error?.message || error) });
+      // Expiracao/terminal tambem libera a fila: despacha a proxima queued.
+      try {
+        const ledger = this.#ensure();
+        const message = ledger.getMessage(id);
+        if (message) this.#dispatchNextQueued(ledger, message.conversation_id);
+      } catch { /* best-effort */ }
+      this.#saveState();
       return { shadow: true, error: String(error?.code || error?.message || error), id };
     }
   }
@@ -288,6 +295,11 @@ export class LedgerShadowObserver {
       dispatched = ledger.dispatch('shadow:bridge', next.id, { observedProfileId });
     } catch (error) {
       if (error?.code === 'in_flight_conflict') return;
+      if (error?.code === 'deadline_passed') {
+        this.pendingQueued.delete(next.id);
+        this.#saveState();
+        return this.#dispatchNextQueued(ledger, conversationId);
+      }
       throw error;
     }
     this.pendingQueued.delete(next.id);
