@@ -251,3 +251,19 @@ test('ator divergente em duplicata falha actor_mismatch e baseline sobrevive', (
     assert.equal(observer.metrics.duplicateSuppressed, 2);
   } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('corrupcao de events no replay vira stateError e desliga shadow', () => {
+  const { dir, flagFile, observer } = setup();
+  try {
+    writeFileSync(flagFile, '1');
+    observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } });
+    observer.ledger.db.prepare(
+      "UPDATE events SET data_json='{corrompido' WHERE event_type='message_state_changed'").run();
+    observer.close();
+    const revived = new LedgerShadowObserver({ dbPath: join(dir, 'ledger.sqlite3'), flagFile });
+    revived.status();
+    assert.ok(revived.stateError);
+    assert.equal(revived.enabled(), false);
+    revived.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

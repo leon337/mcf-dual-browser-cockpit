@@ -130,6 +130,15 @@ export class LedgerShadowObserver {
         if (expected) this.pendingQueued.set(m.id, { pane: expected.paneId, result: { ok: true, replayed: true } });
       }
     }
+    const dupEvents = events.filter((e) => e.event_type === 'duplicate_suppressed').length;
+    if ((this.metrics.duplicateSuppressed || 0) > dupEvents
+      && !events.some((e) => e.event_type === 'config_recorded'
+        && JSON.parse(e.data_json || '{}').baselineDuplicateSuppressed)) {
+      ledger.recordConfig('shadow:bridge', {
+        baselineDuplicateSuppressed: this.metrics.duplicateSuppressed,
+        origem: 'observer.json transicao shadow',
+      });
+    }
     this.#saveState();
     return { stateHash: ledger.stateHash(), events: events.length };
   }
@@ -435,7 +444,7 @@ export class LedgerShadowObserver {
     return {
       ...base,
       initialized: this.initialized,
-      chain: this.ledger.verifyChain(),
+      chain: (() => { try { return this.ledger.verifyChain(); } catch (e) { this.stateError = this.stateError || String(e?.message || e); return { ok: false, error: String(e?.message || e) }; } })(),
       stateHash: this.ledger.stateHash(),
       events: this.ledger.listEvents().length,
       messages: messages.map((m) => ({
