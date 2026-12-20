@@ -185,3 +185,24 @@ test('estado corrompido falha fechado e par fora do ciclo e ignorado', () => {
     revived.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('timer de sweep dispara sem consulta e replay mantem hash', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mcf-shadow-timer-'));
+  const flagFile = join(dir, 'shadow.enabled'); writeFileSync(flagFile, '1');
+  let now = Date.now();
+  const observer = new LedgerShadowObserver({ dbPath: join(dir, 'ledger.sqlite3'), flagFile, sweepIntervalMs: 20, now: () => now });
+  try {
+    observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } });
+    now += 121_000;
+    const m2 = MSG.replace('e2e-shadow-1', 'e2e-shadow-2');
+    observer.observeSend({ pane: 'pane-a3662b9a4a', message: m2, result: { ok: true } });
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(observer.ledger.getMessage('e2e-shadow-1').state, 'expired');
+    assert.equal(observer.ledger.getMessage('e2e-shadow-2').state, 'delivered_unacked');
+    const hash = observer.status().stateHash;
+    const replay = observer.rebuildFromEvents();
+    assert.equal(replay.stateHash, hash);
+    assert.equal(observer.metrics.observedSends, 2);
+    assert.ok(observer.metrics.delivered.length >= 2);
+  } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
+});

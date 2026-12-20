@@ -69,7 +69,7 @@ export function parseMcfEnvelope(message) {
 }
 
 export class LedgerShadowObserver {
-  constructor({ dbPath, flagFile, stateFile, now = () => Date.now() }) {
+  constructor({ dbPath, flagFile, stateFile, sweepIntervalMs = 5000, now = () => Date.now() }) {
     this.dbPath = dbPath;
     this.flagFile = flagFile;
     this.stateFile = stateFile || (dbPath ? dbPath + '.observer.json' : null);
@@ -87,6 +87,48 @@ export class LedgerShadowObserver {
     this.pendingQueued = new Map();
     this.stateError = null;
     this.#loadState();
+    // Sweep proativo por timer: fila nao depende de consulta de status.
+    this.sweepTimer = sweepIntervalMs > 0
+      ? setInterval(() => { try { this.sweep(); } catch { /* best-effort */ } }, sweepIntervalMs)
+      : null;
+    this.sweepTimer?.unref?.();
+  }
+
+  // Projecao por replay: reconstrói metricas de entrega/ack e fila a
+  // partir dos eventos/mensagens do ledger. Duplicata suprimida nao e
+  // evento do ledger; esse contador vem do estado duravel do observador.
+  rebuildFromEvents() {
+    const ledger = this.#ensure();
+    const events = ledger.listEvents();
+    const delivered = [];
+    const accepted = [];
+    const sentAt = new Map();
+    for (const e of events) {
+      const at = Date.parse(e.created_at);
+      if (e.event_type === 'message_enqueued') sentAt.set(e.message_id, at);
+      const data = e.data_json ? JSON.parse(e.data_json) : e.data;
+      if (e.event_type === 'message_state_changed' && data?.toState === 'delivered_unacked') {
+        delivered.push({ id: e.message_id, at });
+      }
+      if (e.event_type === 'message_state_changed' && data?.toState === 'accepted') {
+        const started = sentAt.get(e.message_id);
+        accepted.push({ id: e.message_id, latencyMs: started ? at - started : null });
+      }
+    }
+    this.metrics = {
+      ...this.metrics,
+      observedSends: events.filter((e) => e.event_type === 'message_enqueued').length,
+      delivered,
+      accepted,
+    };
+    for (const m of ledger.listMessages()) {
+      if (m.state === 'queued' && !this.pendingQueued.has(m.id)) {
+        const expected = SHADOW_TRIANGLE[m.to_agent];
+        if (expected) this.pendingQueued.set(m.id, { pane: expected.paneId, result: { ok: true, replayed: true } });
+      }
+    }
+    this.#saveState();
+    return { stateHash: ledger.stateHash(), events: events.length };
   }
 
   // Estado duravel do observador: fila pendente + metricas sobrevivem a
@@ -393,6 +435,8 @@ export class LedgerShadowObserver {
   }
 
   close() {
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    this.sweepTimer = null;
     try { this.ledger?.close(); } catch { /* já fechado */ }
     this.ledger = null;
     this.initialized = false;
