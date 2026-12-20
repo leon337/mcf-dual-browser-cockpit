@@ -488,11 +488,7 @@ export class LocalAgentBridge {
     const normalizedMessage = messageInput({ message });
     if (!pane) return { ok: false, error: 'valid_message_target_required' };
     if (!normalizedMessage) return { ok: false, error: 'valid_message_required' };
-    const result = await this.#sendMessage(pane, normalizedMessage, options);
-    try {
-      this.ledgerShadow?.observeSend({ pane, message: normalizedMessage, result });
-    } catch { /* shadow nunca altera o fluxo atual */ }
-    return result;
+return this.#sendMessage(pane, normalizedMessage, options);
   }
 
   async getGenerationStatus(target) {
@@ -928,6 +924,16 @@ export class LocalAgentBridge {
   async #sendMessage(target, message, options = {}) {
     const { pane } = this.#paneWebContents(target);
     if (!pane) return { ok: false, error: 'invalid_message_target' };
+    const result = await this.#sendMessageObserved(pane, message, options);
+    // Shadow observa TODOS os caminhos convergentes (rota /v1/message,
+    // broadcast, agent-runtime), sem bloquear nem alterar o resultado.
+    try {
+      this.ledgerShadow?.observeSend({ pane, message, result });
+    } catch { /* shadow nunca altera o fluxo atual */ }
+    return result;
+  }
+
+  async #sendMessageObserved(pane, message, options = {}) {
     // Retoma suspenso e da bounds reais fora do palco ANTES de obter o
     // webContents (#614 bugs 1-2), sem palco/foco; restore ao fim.
     return this.#withBackgroundPane(pane, (wc, prepared) => {
