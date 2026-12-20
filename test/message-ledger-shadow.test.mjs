@@ -290,9 +290,9 @@ test('ack automatico na leitura e idempotente com janela p95', () => {
   try {
     writeFileSync(flagFile, '1');
     observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } });
-    const first = observer.observeRead({ id: 'e2e-shadow-1' });
+    const first = observer.observeRead({ id: 'e2e-shadow-1', readerPane: 'pane-a3662b9a4a', readerAgent: 'atlas', readerProfile: 'vision-lab-web' });
     assert.equal(first.status, 'accepted');
-    const second = observer.observeRead({ id: 'e2e-shadow-1' });
+    const second = observer.observeRead({ id: 'e2e-shadow-1', readerPane: 'pane-a3662b9a4a', readerAgent: 'atlas', readerProfile: 'vision-lab-web' });
     assert.equal(second.duplicate, true);
     assert.equal(observer.metrics.accepted.filter((a) => a.id === 'e2e-shadow-1').length, 1);
     assert.ok(observer.status().metrics.ackWindow9P95Ms != null);

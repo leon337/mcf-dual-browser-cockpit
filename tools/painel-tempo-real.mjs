@@ -28,9 +28,9 @@ async function tick(){
   const d = await (await fetch('/api')).json();
   meta.textContent = 'events ' + d.events + ' · ' +
     new Date(d.at).toLocaleString('pt-BR',{timeZone:'America/Recife'});
-  feed.innerHTML = d.messages.map(m =>
-    '<li><b>'+m.from_agent+' → '+m.to_agent+'</b> '+m.state+
-    ' <small>'+m.id+' · '+String(m.payload_hash).slice(0,8)+
+  const esc=(x)=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); feed.innerHTML = d.messages.map(m =>
+    '<li><b>'+esc(m.from_agent)+' → '+esc(m.to_agent)+'</b> '+esc(m.state)+
+    ' <small>'+esc(m.id)+' · '+String(m.payload_hash).slice(0,8)+
     (m.responde_a ? ' · responde-a '+m.responde_a : '')+'</small></li>').join('');
 }
 tick(); setInterval(tick, 2000);

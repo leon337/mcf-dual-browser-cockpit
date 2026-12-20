@@ -351,12 +351,17 @@ export class LedgerShadowObserver {
   // Ack automatico na leitura: bridge detectou leitura no painel do
   // destinatario; registra accepted D4 sem polling nem registro manual.
   // Idempotente: leitura repetida nao duplica transicao nem metrica.
-  observeRead({ id } = {}) {
+  observeRead({ id, readerPane, readerAgent, readerProfile } = {}) {
     try {
       if (!this.enabled()) return { shadow: false };
       const ledger = this.#ensure();
       const message = ledger.getMessage(id);
       if (!message) return { shadow: true, error: 'unknown_message', id };
+      const expected = SHADOW_TRIANGLE[message.to_agent];
+      if (!expected || readerAgent !== message.to_agent
+        || readerPane !== expected.paneId || readerProfile !== expected.profileId) {
+        return { shadow: true, status: 'failed_closed', error: 'reader_mismatch', id };
+      }
       if (message.state !== 'delivered_unacked') {
         return { shadow: true, status: message.state, id, duplicate: true };
       }
