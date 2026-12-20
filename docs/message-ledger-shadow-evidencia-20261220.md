@@ -73,3 +73,13 @@ Ressalva honesta de limiar: latências de ack registradas pós-restart3
 e p95 acima de 60s no registro, porque o Atlas registrou por reconciliação
 depois do ack do Mestre no painel. 9/9 de estados, limiar de latência NÃO
 cumprido no registro. Enforce segue gate de Leandro com auditoria Emily.
+
+## Rerun2 (2026-12-20, restarts 5 e 6)
+
+- Emily aprovou head `7d108d6` (28/28); Leandro decidiu direto manter p95≤60s e autorizou quinto restart 16:02; head aplicado, 14 painéis idênticos, sweep expirou fila antiga.
+- a1 28,2s, a2 31,8s, a3 30,6s, e1 29,8s, e2 29,0s, e3 30,6s completed; duplicata ao vivo suprimida (total 2).
+- m1 entregue ao painel Emily 16:25 mas ausente do ledger: Agent Cards expiraram TTL 15min sem renovação (`agent_card_expired`). Correção isolada `c4a7614` (29/29), auditoria Emily aprovada, Leandro autorizou direto sexto restart 16:35:42, executado 16:35:49, 14 painéis idênticos.
+- m1 32,1s, m2 37,3s, m3 70,2s completed. **Rerun2 9/9 completed, mas p95/max 70,2s > 60s: limiar p95 NÃO cumprido, sem waiver.** Accepted ≤90s cumprido nas 9.
+- Rollback flag false→true provado; payload ausente no sqlite (strings 0); PSS baseline5 1285,4MB/15, amostra 16:39 1198,8MB/14.
+- Events 184, stateHash `62dc9b7c8fe08913d5d5c164f3b976f1496f3c154bd2fa1cfd9deca4a130ba4b`.
+- Enforce segue gate do Leandro após auditoria Emily; ressalvas pré-enforce: replay não chamado na carga, latência replay desde enqueued, duplicateSuppressed fora do replay, renovação card sob demanda sem heartbeat.
