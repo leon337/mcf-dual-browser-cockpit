@@ -532,6 +532,9 @@ export class MessageLedger {
     const sender = this.#principal(token);
     const existing = this.getMessage(id);
     if (!existing) throw new LedgerError('unknown_message', `mensagem desconhecida: ${id}`);
+    if (sender.agentId !== existing.from_agent && sender.role !== 'bridge') {
+      throw new LedgerError('actor_mismatch', 'ator nao e o remetente original');
+    }
     return this.#tx(() => this.#append('duplicate_suppressed', {
       messageId: id, conversationId: existing.conversation_id,
       actorAgent: sender.agentId,

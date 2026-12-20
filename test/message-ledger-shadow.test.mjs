@@ -221,3 +221,19 @@ test('agent card vencido renova e enqueue volta a funcionar', () => {
     assert.ok(observer.ledger.getMessage('e2e-shadow-card'));
   } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('duplicata vira evento e metrica sobrevive a reload', () => {
+  const { dir, flagFile, observer } = setup();
+  try {
+    writeFileSync(flagFile, '1');
+    observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } });
+    const dup = observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } });
+    assert.equal(dup.status, 'duplicate_suppressed');
+    assert.ok(observer.ledger.listEvents().some((e) => e.event_type === 'duplicate_suppressed'));
+    observer.close();
+    const revived = new LedgerShadowObserver({ dbPath: join(dir, 'ledger.sqlite3'), flagFile });
+    revived.status();
+    assert.ok(revived.metrics.duplicateSuppressed >= 1);
+    revived.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

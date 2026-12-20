@@ -103,22 +103,24 @@ export class LedgerShadowObserver {
     const delivered = [];
     const accepted = [];
     const sentAt = new Map();
+    const deliveredAt = new Map();
     for (const e of events) {
       const at = Date.parse(e.created_at);
       if (e.event_type === 'message_enqueued') sentAt.set(e.message_id, at);
       const data = e.data_json ? JSON.parse(e.data_json) : e.data;
       if (e.event_type === 'message_state_changed' && data?.toState === 'delivered_unacked') {
         delivered.push({ id: e.message_id, at });
+        deliveredAt.set(e.message_id, at);
       }
       if (e.event_type === 'message_state_changed' && data?.toState === 'accepted') {
-        const started = sentAt.get(e.message_id);
+        const started = deliveredAt.get(e.message_id) || sentAt.get(e.message_id);
         accepted.push({ id: e.message_id, latencyMs: started ? at - started : null });
       }
     }
     this.metrics = {
       ...this.metrics,
       observedSends: events.filter((e) => e.event_type === 'message_enqueued').length,
-      duplicateSuppressed: events.filter((e) => e.event_type === 'duplicate_suppressed').length,
+      duplicateSuppressed: Math.max(this.metrics.duplicateSuppressed || 0, events.filter((e) => e.event_type === 'duplicate_suppressed').length),
       delivered,
       accepted,
     };
@@ -197,7 +199,7 @@ export class LedgerShadowObserver {
       this.ledger.recordConfig('shadow:bridge', { ...SHADOW_CONFIG });
       this.initialized = true;
       this.lastCardRenewal = this.now();
-      try { this.rebuildFromEvents(); } catch { /* replay best-effort na carga */ }
+      try { this.rebuildFromEvents(); } catch (error) { this.stateError = 'replay: ' + String(error?.message || error); }
     } else if (this.now() - (this.lastCardRenewal || 0) > SHADOW_CONFIG.agentCardTtlMs / 2) {
       // Renovacao fail-closed: sem card valido nao ha enqueue/ack.
       for (const [agentId, { profileId }] of Object.entries(SHADOW_TRIANGLE)) {
