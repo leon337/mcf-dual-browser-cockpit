@@ -740,7 +740,7 @@ export class MessageLedger {
           });
         }
       }
-      return { status: 'queued', message: this.getMessage(id) };
+      const m = this.getMessage(id); return { status: m.state, message: m };
     });
   }
 
