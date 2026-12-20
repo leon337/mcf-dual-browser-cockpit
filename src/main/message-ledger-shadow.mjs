@@ -83,6 +83,7 @@ export class LedgerShadowObserver {
       errors: [],
     };
     this.sentAt = new Map();
+    this.pendingQueued = new Map();
   }
 
   enabled() {
@@ -166,11 +167,24 @@ export class LedgerShadowObserver {
       const observedProfileId = pane === expected.paneId
         ? expected.profileId
         : `unexpected-pane:${pane}`;
-      const dispatched = ledger.dispatch('shadow:bridge', envelope.id, {
-        observedProfileId,
-      });
+      let dispatched;
+      try {
+        dispatched = ledger.dispatch('shadow:bridge', envelope.id, {
+          observedProfileId,
+        });
+      } catch (error) {
+        if (error?.code !== 'in_flight_conflict') throw error;
+        this.pendingQueued.set(envelope.id, { pane, result });
+        return { shadow: true, status: 'queued', id: envelope.id };
+      }
       if (dispatched.status === 'failed_closed') {
         return { shadow: true, status: 'failed_closed', id: envelope.id };
+      }
+      if (dispatched.status === 'queued') {
+        // Uma em voo por conversa: guarda a entrega ja executada pela
+        // bridge para despachar no ack da anterior (dispatcher shadow).
+        this.pendingQueued.set(envelope.id, { pane, result });
+        return { shadow: true, status: 'queued', id: envelope.id };
       }
       if (result?.ok || result?.deliveryConfirmed || result?.domPresent) {
         ledger.markDeliveredUnacked('shadow:bridge', envelope.id);
@@ -194,6 +208,7 @@ export class LedgerShadowObserver {
       const result = ledger.transition(`shadow:${message.to_agent}`, id, performative, {
         ackHash: provided,
       });
+      this.#dispatchNextQueued(ledger, message.conversation_id);
       if (performative === 'accepted') {
         const started = this.sentAt.get(id);
         this.metrics.accepted.push({
@@ -205,6 +220,32 @@ export class LedgerShadowObserver {
     } catch (error) {
       this.metrics.errors.push({ where: 'observeAck', error: String(error?.code || error?.message || error) });
       return { shadow: true, error: String(error?.code || error?.message || error), id };
+    }
+  }
+
+  // Despacha a proxima queued da conversa apos ack/completed.
+  #dispatchNextQueued(ledger, conversationId) {
+    const next = ledger.listMessages()
+      .filter((m) => m.conversation_id === conversationId && m.state === 'queued')
+      .sort((a, b) => a.seq - b.seq)[0];
+    if (!next) return;
+    const pending = this.pendingQueued.get(next.id);
+    if (!pending) return;
+    const expected = SHADOW_TRIANGLE[next.to_agent];
+    const observedProfileId = pending.pane === expected.paneId
+      ? expected.profileId : 'unexpected-pane:' + pending.pane;
+    let dispatched;
+    try {
+      dispatched = ledger.dispatch('shadow:bridge', next.id, { observedProfileId });
+    } catch (error) {
+      if (error?.code === 'in_flight_conflict') return;
+      throw error;
+    }
+    this.pendingQueued.delete(next.id);
+    if (dispatched.status === 'failed_closed') return;
+    if (pending.result?.ok || pending.result?.deliveryConfirmed || pending.result?.domPresent) {
+      ledger.markDeliveredUnacked('shadow:bridge', next.id);
+      this.metrics.delivered.push({ id: next.id, at: this.now() });
     }
   }
 

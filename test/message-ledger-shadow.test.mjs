@@ -101,3 +101,18 @@ test('painel errado falha fechado; fora do triângulo é ignorado', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+test('segunda mensagem da conversa fica queued e despacha apos ack da primeira', () => {
+  const { dir, flagFile, observer } = setup();
+  try {
+    writeFileSync(flagFile, '1');
+    const m2 = MSG.replace('e2e-shadow-1', 'e2e-shadow-2');
+    assert.equal(observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } }).status, 'delivered_unacked');
+    assert.equal(observer.observeSend({ pane: 'pane-a3662b9a4a', message: m2, result: { ok: true } }).status, 'queued');
+    const first = observer.ledger.getMessage('e2e-shadow-1');
+    const ack = observer.observeAck({ id: 'e2e-shadow-1', performative: 'accepted', ackHash: ackHash({ id: 'e2e-shadow-1', payloadHash: first.payload_hash, performative: 'accepted', fromAgent: 'emily', toAgent: 'atlas' }) });
+    assert.equal(ack.status, 'accepted');
+    const done = observer.observeAck({ id: 'e2e-shadow-1', performative: 'completed', ackHash: ackHash({ id: 'e2e-shadow-1', payloadHash: first.payload_hash, performative: 'completed', fromAgent: 'emily', toAgent: 'atlas' }) });
+    assert.equal(done.status, 'completed');
+    assert.equal(observer.ledger.getMessage('e2e-shadow-2').state, 'delivered_unacked');
+  } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
+});
