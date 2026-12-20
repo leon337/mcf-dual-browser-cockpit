@@ -84,6 +84,9 @@ export class LocalAgentBridge {
     // Wake-before-send (#614): objeto sobrescreve WAKE_DEFAULTS;
     // false desliga o passo (kill switch), null usa os defaults.
     wakeBeforeSend = null,
+    // Shadow do ledger (E2E triângulo): observador opcional injetado
+    // pelo main; null = comportamento atual exato. Nunca bloqueia.
+    ledgerShadow = null,
     onEvent = () => {},
     createServer = null,
   }) {
@@ -158,6 +161,7 @@ export class LocalAgentBridge {
     // reconciliacao (que apaga o pendente) para quem chama poder
     // confirmar accepted=true depois, via GET /v1/message-ack.
     this.messageAcks = new Map();
+    this.ledgerShadow = ledgerShadow;
     // Ultima atividade confirmada por painel, para o wake-before-send
     // reconhecer painel ja acordado/recem-usado e nao atrasar a toa.
     this.paneLastActivityAt = new Map();
@@ -484,7 +488,11 @@ export class LocalAgentBridge {
     const normalizedMessage = messageInput({ message });
     if (!pane) return { ok: false, error: 'valid_message_target_required' };
     if (!normalizedMessage) return { ok: false, error: 'valid_message_required' };
-    return this.#sendMessage(pane, normalizedMessage, options);
+    const result = await this.#sendMessage(pane, normalizedMessage, options);
+    try {
+      this.ledgerShadow?.observeSend({ pane, message: normalizedMessage, result });
+    } catch { /* shadow nunca altera o fluxo atual */ }
+    return result;
   }
 
   async getGenerationStatus(target) {
@@ -572,6 +580,9 @@ export class LocalAgentBridge {
     const entry = { ...previous, ...patch, pane, ackMarker,
       updatedAt: new Date().toISOString() };
     entry.accepted = entry.status === 'accepted';
+    try {
+      if (entry.accepted) this.ledgerShadow?.observeBridgeAck(entry);
+    } catch { /* shadow nunca altera o fluxo atual */ }
     this.messageAcks.delete(ackMarker);
     this.messageAcks.set(ackMarker, entry);
     while (this.messageAcks.size > 200) {
@@ -1585,6 +1596,22 @@ export class LocalAgentBridge {
         const panes = typeof this.listPanes === 'function' ? this.listPanes() : [];
         const stage = typeof this.getStageState === 'function' ? this.getStageState() : {};
         return json(res, 200, { ok: true, instanceId: this.instanceId, ...stage, panes });
+      }
+
+      // Shadow do ledger: status/ack semântico, somente observação.
+      if (req.method === 'GET' && requestUrl.pathname === '/v1/ledger-shadow/status') {
+        if (!this.ledgerShadow) return json(res, 200, { ok: true, shadow: false });
+        return json(res, 200, { ok: true, ...this.ledgerShadow.status() });
+      }
+      if (req.method === 'POST' && requestUrl.pathname === '/v1/ledger-shadow/ack') {
+        if (!this.ledgerShadow) return json(res, 200, { ok: true, shadow: false });
+        const body = await readJson(req);
+        const result = this.ledgerShadow.observeAck({
+          id: body?.id,
+          performative: body?.performative || 'accepted',
+          ackHash: body?.ackHash,
+        });
+        return json(res, 200, { ok: !result.error, ...result });
       }
 
       // Ack de missao consultavel (#629): leitura fora da fila; quem

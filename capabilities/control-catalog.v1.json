@@ -1235,6 +1235,20 @@
       "authorization": "ephemeral bearer token + instance header",
       "effect": "read",
       "constraints": "read-only, outside mutation queue; consultable mission ack status by ackMarker or pane, reconciles late ack on read (#629)"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/ledger-shadow/status",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only shadow ledger status; observation only, never blocks current flow"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/ledger-shadow/ack",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "records semantic ack in shadow ledger only when ack_hash D4 matches; does not affect current flow"
     }
   ]
 }

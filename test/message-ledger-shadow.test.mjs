@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { ackHash } from '../src/main/message-ledger.mjs';
+import { LedgerShadowObserver, parseMcfEnvelope } from '../src/main/message-ledger-shadow.mjs';
+
+function setup() {
+  const dir = mkdtempSync(join(tmpdir(), 'mcf-shadow-'));
+  const flagFile = join(dir, 'shadow.enabled');
+  const observer = new LedgerShadowObserver({
+    dbPath: join(dir, 'ledger.sqlite3'),
+    flagFile,
+  });
+  return { dir, flagFile, observer };
+}
+
+const MSG = '[MCF v2] id=e2e-shadow-1 tipo=request nivel=T1 de=emily para=atlas conversa=conv-emily-atlas\nObjetivo: teste shadow.';
+
+test('flag desligada: observação é no-op (rollback = comportamento atual)', () => {
+  const { dir, observer } = setup();
+  try {
+    assert.equal(observer.enabled(), false);
+    assert.deepEqual(
+      observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } }),
+      { shadow: false },
+    );
+    assert.equal(observer.status().initialized, false);
+  } finally {
+    observer.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('flag ligada: registra config, envio, duplicata suprimida e ack D4', () => {
+  const { dir, flagFile, observer } = setup();
+  try {
+    writeFileSync(flagFile, '1');
+    const sent = observer.observeSend({
+      pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true, deliveryConfirmed: true },
+    });
+    assert.equal(sent.status, 'delivered_unacked');
+    const dup = observer.observeSend({
+      pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true },
+    });
+    assert.equal(dup.status, 'duplicate_suppressed');
+
+    const status = observer.status();
+    assert.equal(status.chain.ok, true);
+    assert.equal(status.messages.length, 1);
+    assert.equal(status.messages[0].state, 'delivered_unacked');
+    const events = observer.ledger.listEvents();
+    assert.ok(events.some((e) => e.event_type === 'config_recorded'
+      && e.data.config.deadlineMs === 120_000));
+    assert.ok(!observer.exportJsonl().includes('Objetivo: teste shadow'));
+
+    const message = observer.ledger.getMessage('e2e-shadow-1');
+    const bad = observer.observeAck({ id: 'e2e-shadow-1', performative: 'accepted', ackHash: 'f'.repeat(64) });
+    assert.equal(bad.error, 'ack_hash_mismatch');
+    const good = observer.observeAck({
+      id: 'e2e-shadow-1',
+      performative: 'accepted',
+      ackHash: ackHash({
+        id: 'e2e-shadow-1', payloadHash: message.payload_hash,
+        performative: 'accepted', fromAgent: 'emily', toAgent: 'atlas',
+      }),
+    });
+    assert.equal(good.status, 'accepted');
+
+    // Rollback por flag sem restart: remover desliga na próxima observação.
+    unlinkSync(flagFile);
+    assert.deepEqual(
+      observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } }),
+      { shadow: false },
+    );
+  } finally {
+    observer.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('painel errado falha fechado; fora do triângulo é ignorado', () => {
+  const { dir, flagFile, observer } = setup();
+  try {
+    writeFileSync(flagFile, '1');
+    const wrong = observer.observeSend({
+      pane: 'pane-errado', message: MSG, result: { ok: true },
+    });
+    assert.equal(wrong.status, 'failed_closed');
+    const outside = observer.observeSend({
+      pane: 'pane-x',
+      message: '[MCF v2] id=x1 tipo=request nivel=T1 de=sofia para=atlas conversa=conv-sofia-atlas',
+      result: { ok: true },
+    });
+    assert.equal(outside.ignored, 'fora-do-triangulo');
+    assert.equal(parseMcfEnvelope('sem envelope'), null);
+  } finally {
+    observer.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

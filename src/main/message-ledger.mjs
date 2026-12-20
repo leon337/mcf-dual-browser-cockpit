@@ -411,6 +411,7 @@ export class MessageLedger {
           .prepare("UPDATE conversations SET state = 'closed', turn_holder = NULL, baton_message_id = NULL, lease_expires_at = NULL WHERE id = ?")
           .run(data.id);
         break;
+      case 'config_recorded':
       case 'duplicate_suppressed':
       case 'message_quarantined':
       case 'ack_rejected':
@@ -511,6 +512,20 @@ export class MessageLedger {
 
   getMessage(id) {
     return this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) || null;
+  }
+
+  listMessages() {
+    return this.db.prepare('SELECT * FROM messages ORDER BY created_at, conversation_id, seq').all();
+  }
+
+  // Registra a configuração efetiva (ex.: deadline do E2E) como evento
+  // append-only antes da primeira mensagem, para auditoria reproduzível.
+  recordConfig(auth, config) {
+    const principal = this.#principal(auth, ['bridge']);
+    return this.#tx(() => this.#append('config_recorded', {
+      actorAgent: principal.agentId,
+      data: { config, at: this.#iso() },
+    }));
   }
 
   listEvents(afterSeq = 0) {
