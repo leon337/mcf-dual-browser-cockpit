@@ -20,9 +20,9 @@ function snapshot() {
   } finally { db.close(); }
 }
 
-const page = `<!doctype html><meta charset=utf-8><title>MCF tempo real</title>
+const page = `<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>MCF Agentes</title>
 <body style="font-family:system-ui;background:#111;color:#eee;padding:16px">
-<h1>MCF — comunicação dos agentes</h1><div id=meta></div><ul id=feed></ul>
+<header><h1>MCF Agentes</h1><nav>Feed · Agentes · Gates · Logs</nav></header><div id=meta></div><main><section aria-label=Feed><ul id=feed></ul></section></main>
 <script>
 async function tick(){
   const d = await (await fetch('/api')).json();
@@ -37,7 +37,12 @@ tick(); setInterval(tick, 2000);
 </script>`;
 
 createServer((req, res) => {
-  if (req.url === '/api') {
+  if (req.url === '/events') {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+    const send = () => res.write(`data: ${JSON.stringify(snapshot())}\n\n`);
+    send(); const t = setInterval(send, 2000);
+    req.on('close', () => clearInterval(t));
+  } else if (req.url === '/api') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify(snapshot()));
   } else {
