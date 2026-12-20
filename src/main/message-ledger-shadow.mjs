@@ -481,14 +481,32 @@ export class LedgerShadowObserver {
       if (!id) return { shadow: true, ignored: 'ack-sem-mensagem-pendente' };
       if (!ledger.getMessage(id)) {
         this.metrics.earlyAcks = this.metrics.earlyAcks || {};
-        if (Object.keys(this.metrics.earlyAcks).length < 100) this.metrics.earlyAcks[id] = { pane: entry.pane, at: this.now() };
+        // sweep stale registrado
+        for (const [k, v] of Object.entries(this.metrics.earlyAcks)) {
+          if (this.now() - v.at > 90_000) { delete this.metrics.earlyAcks[k]; this.metrics.earlyAckDiscarded = (this.metrics.earlyAckDiscarded || 0) + 1; }
+        }
+        if (Object.keys(this.metrics.earlyAcks).length >= 100) {
+          this.metrics.earlyAckDiscarded = (this.metrics.earlyAckDiscarded || 0) + 1;
+          this.#saveState();
+          return { shadow: true, status: 'early_ack_discarded_overflow', id };
+        }
+        this.metrics.earlyAcks[id] = { pane: entry.pane, at: this.now() };
         this.#saveState();
         return { shadow: true, status: 'early_ack_buffered', id };
       }
       const message = ledger.getMessage(id);
       if (!message || message.state !== 'delivered_unacked') {
         this.metrics.earlyAcks = this.metrics.earlyAcks || {};
-        if (Object.keys(this.metrics.earlyAcks).length < 100) this.metrics.earlyAcks[id] = { pane: entry.pane, at: this.now() };
+        // sweep stale registrado
+        for (const [k, v] of Object.entries(this.metrics.earlyAcks)) {
+          if (this.now() - v.at > 90_000) { delete this.metrics.earlyAcks[k]; this.metrics.earlyAckDiscarded = (this.metrics.earlyAckDiscarded || 0) + 1; }
+        }
+        if (Object.keys(this.metrics.earlyAcks).length >= 100) {
+          this.metrics.earlyAckDiscarded = (this.metrics.earlyAckDiscarded || 0) + 1;
+          this.#saveState();
+          return { shadow: true, status: 'early_ack_discarded_overflow', id };
+        }
+        this.metrics.earlyAcks[id] = { pane: entry.pane, at: this.now() };
         this.#saveState();
         return { shadow: true, status: 'early_ack_buffered', id };
       }
