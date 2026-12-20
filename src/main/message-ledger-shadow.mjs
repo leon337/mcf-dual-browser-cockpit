@@ -311,7 +311,8 @@ export class LedgerShadowObserver {
           this.#saveState();
           return { shadow: true, status: 'input_required', id: envelope.id };
         }
-        const early = (this.metrics.earlyAcks || {})[envelope.id];
+        const earlyRaw = (this.metrics.earlyAcks || {})[envelope.id];
+        const early = earlyRaw && this.now() - earlyRaw.at <= 90_000 ? earlyRaw : null;
         if (early && early.pane === pane) {
           delete this.metrics.earlyAcks[envelope.id];
           ledger.transition(`shadow:${toAgent}`, envelope.id, 'accepted', { ackHash: ackHash({ id: envelope.id, payloadHash: payloadHash({ body: String(message) }), performative: 'accepted', fromAgent, toAgent }) });
@@ -439,7 +440,8 @@ export class LedgerShadowObserver {
     if (dispatched.status === 'failed_closed') return;
     if (pending.result?.ok || pending.result?.deliveryConfirmed || pending.result?.domPresent) {
       ledger.markDeliveredUnacked('shadow:bridge', next.id);
-      const early = (this.metrics.earlyAcks || {})[next.id];
+      const earlyRaw = (this.metrics.earlyAcks || {})[next.id];
+      const early = earlyRaw && this.now() - earlyRaw.at <= 90_000 ? earlyRaw : null;
       if (next.risk === 'T2') {
         ledger.transition(`shadow:${next.to_agent}`, next.id, 'accepted', { ackHash: ackHash({ id: next.id, payloadHash: next.payload_hash, performative: 'accepted', fromAgent: next.from_agent, toAgent: next.to_agent }) });
         ledger.transition(`shadow:${next.to_agent}`, next.id, 'input_required', { ackHash: ackHash({ id: next.id, payloadHash: next.payload_hash, performative: 'input_required', fromAgent: next.from_agent, toAgent: next.to_agent }) });
@@ -480,14 +482,14 @@ export class LedgerShadowObserver {
       if (!id) return { shadow: true, ignored: 'ack-sem-mensagem-pendente' };
       if (!ledger.getMessage(id)) {
         this.metrics.earlyAcks = this.metrics.earlyAcks || {};
-        this.metrics.earlyAcks[id] = { pane: entry.pane, at: this.now() };
+        if (Object.keys(this.metrics.earlyAcks).length < 100) this.metrics.earlyAcks[id] = { pane: entry.pane, at: this.now() };
         this.#saveState();
         return { shadow: true, status: 'early_ack_buffered', id };
       }
       const message = ledger.getMessage(id);
       if (!message || message.state !== 'delivered_unacked') {
         this.metrics.earlyAcks = this.metrics.earlyAcks || {};
-        this.metrics.earlyAcks[id] = { pane: entry.pane, at: this.now() };
+        if (Object.keys(this.metrics.earlyAcks).length < 100) this.metrics.earlyAcks[id] = { pane: entry.pane, at: this.now() };
         this.#saveState();
         return { shadow: true, status: 'early_ack_buffered', id };
       }
