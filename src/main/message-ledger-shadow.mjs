@@ -443,7 +443,7 @@ export class LedgerShadowObserver {
       if (next.risk === 'T2') {
         ledger.transition(`shadow:${next.to_agent}`, next.id, 'accepted', { ackHash: ackHash({ id: next.id, payloadHash: next.payload_hash, performative: 'accepted', fromAgent: next.from_agent, toAgent: next.to_agent }) });
         ledger.transition(`shadow:${next.to_agent}`, next.id, 'input_required', { ackHash: ackHash({ id: next.id, payloadHash: next.payload_hash, performative: 'input_required', fromAgent: next.from_agent, toAgent: next.to_agent }) });
-      } else if (early) {
+      } else if (early && early.pane === pending.pane) {
         delete this.metrics.earlyAcks[next.id];
         ledger.transition(`shadow:${next.to_agent}`, next.id, 'accepted', { ackHash: ackHash({ id: next.id, payloadHash: next.payload_hash, performative: 'accepted', fromAgent: next.from_agent, toAgent: next.to_agent }) });
       }
