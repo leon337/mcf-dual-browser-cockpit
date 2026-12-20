@@ -622,7 +622,6 @@ export class MessageLedger {
     deadline = null,
     supersedes = null,
     approvalAuth = null,
-    allowT2InputRequired = false,
   }) {
     if (!RISKS.includes(risk)) {
       throw new LedgerError('invalid_risk', `risk must be one of ${RISKS.join('/')}, got ${risk}`);
@@ -632,12 +631,10 @@ export class MessageLedger {
         `performative must be one of ${PERFORMATIVES.join('/')}, got ${performative}`);
     }
     const sender = this.#principal(auth, ['agent', 'leandro']);
+    let t2AwaitingLeandro = false;
     if (risk === 'T2') {
       const approver = approvalAuth ? this.#principal(approvalAuth, ['leandro']) : null;
-      if (sender.role !== 'leandro' && !approver && !allowT2InputRequired) {
-        throw new LedgerError('t2_requires_leandro',
-          'T2 requires an authenticated Leandro principal, not a declared flag');
-      }
+      t2AwaitingLeandro = sender.role !== 'leandro' && !approver;
     }
     const senderBinding = this.getAgent(sender.agentId);
     if (!senderBinding || senderBinding.profile_id !== sender.profileId) {
@@ -726,7 +723,7 @@ export class MessageLedger {
         payloadRef,
         payloadSize: Buffer.byteLength(canonicalPayload, 'utf8'),
         respondeA,
-        state: 'queued',
+        state: t2AwaitingLeandro ? 'input_required' : 'queued',
         attempts: 0,
         nextAttemptAt: null,
         deadline,

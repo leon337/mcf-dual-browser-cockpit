@@ -267,7 +267,6 @@ export class LedgerShadowObserver {
         payload: { body: String(message) },
         respondsTo: envelope.respondsTo,
         deadline: new Date(this.now() + ({ T0: 300_000, T1: 600_000, T2: 1_800_000 }[envelope.risk] || SHADOW_CONFIG.deadlineMs)).toISOString(),
-        allowT2InputRequired: envelope.risk === 'T2', // T2 registra input_required, sem aprovacao forjada
       });
       if (sent.status === 'duplicate_suppressed') {
         this.metrics.duplicateSuppressed += 1;
