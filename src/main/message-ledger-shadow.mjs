@@ -440,16 +440,15 @@ export class LedgerShadowObserver {
       if (!message || message.state !== 'delivered_unacked') {
         return { shadow: true, ignored: 'estado-nao-entregue', id };
       }
-      return this.observeAck({
+      // Leitura real detectada pela bridge: reader derivado do pane
+      // observado, nao declarado pelo chamador.
+      const reader = Object.entries(SHADOW_TRIANGLE)
+        .find(([, v]) => v.paneId === entry.pane);
+      return this.observeRead({
         id,
-        performative: 'accepted',
-        ackHash: ackHash({
-          id,
-          payloadHash: message.payload_hash,
-          performative: 'accepted',
-          fromAgent: message.from_agent,
-          toAgent: message.to_agent,
-        }),
+        readerPane: entry.pane,
+        readerAgent: reader?.[0],
+        readerProfile: reader?.[1]?.profileId,
       });
     } catch (error) {
       this.metrics.errors.push({ where: 'observeBridgeAck', error: String(error?.code || error?.message || error) });
