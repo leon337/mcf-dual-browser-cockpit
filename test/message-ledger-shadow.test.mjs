@@ -333,7 +333,7 @@ test('ack real sem marker shadow reconcilia com pendente do pane', () => {
     writeFileSync(flagFile, '1');
     observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } });
     const r = observer.observeBridgeAck({ accepted: true, ackMarker: 'OK-missao-atlas-abc', pane: 'pane-a3662b9a4a' });
-    assert.equal(r.status, 'accepted');
-    assert.equal(observer.ledger.getMessage('e2e-shadow-1').state, 'accepted');
+    assert.equal(r.status, 'failed_closed');
+    assert.equal(observer.ledger.getMessage('e2e-shadow-1').state, 'delivered_unacked');
   } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
 });

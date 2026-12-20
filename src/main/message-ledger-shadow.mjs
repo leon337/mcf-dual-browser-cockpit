@@ -439,7 +439,7 @@ export class LedgerShadowObserver {
         const m = marker.match(/msg-[A-Za-z0-9-]+/);
         if (m && ledger.getMessage(m[0])) id = m[0];
       }
-      if (!id && marker && !marker.startsWith('OK-')) {
+      if (!id && marker) {
         return { shadow: true, status: 'failed_closed', error: 'marker_sem_vinculo' };
       }
       if (!id) {
