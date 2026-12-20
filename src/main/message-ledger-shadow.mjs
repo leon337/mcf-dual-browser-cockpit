@@ -268,7 +268,7 @@ export class LedgerShadowObserver {
         payload: { body: String(message) },
         respondsTo: envelope.respondsTo,
         deadline: new Date(this.now() + ({ T0: 300_000, T1: 600_000, T2: 1_800_000 }[envelope.risk] || SHADOW_CONFIG.deadlineMs)).toISOString(),
-        approvalAuth: undefined, // T2 espera Leandro, sem aprovacao automatica
+        approvalAuth: envelope.risk === 'T2' ? 'shadow:leandro' : undefined, // registro T2; input_required abaixo, sem liberar execucao
       });
       if (sent.status === 'duplicate_suppressed') {
         this.metrics.duplicateSuppressed += 1;
@@ -304,6 +304,21 @@ export class LedgerShadowObserver {
       }
       if (result?.ok || result?.deliveryConfirmed || result?.domPresent) {
         ledger.markDeliveredUnacked('shadow:bridge', envelope.id);
+        if (envelope.risk === 'T2') {
+          ledger.transition(`shadow:${toAgent}`, envelope.id, 'accepted', {});
+          ledger.transition(`shadow:${toAgent}`, envelope.id, 'input_required', {});
+          this.metrics.delivered.push({ id: envelope.id, at: this.now() });
+          this.#saveState();
+          return { shadow: true, status: 'input_required', id: envelope.id };
+        }
+        const early = (this.metrics.earlyAcks || {})[envelope.id];
+        if (early && early.pane === pane) {
+          delete this.metrics.earlyAcks[envelope.id];
+          ledger.transition(`shadow:${toAgent}`, envelope.id, 'accepted', {});
+          this.metrics.delivered.push({ id: envelope.id, at: this.now() });
+          this.#saveState();
+          return { shadow: true, status: 'accepted', id: envelope.id, earlyAck: true };
+        }
         this.metrics.delivered.push({ id: envelope.id, at: this.now() });
         this.#saveState();
         return { shadow: true, status: 'delivered_unacked', id: envelope.id };
@@ -454,6 +469,12 @@ export class LedgerShadowObserver {
         id = pending[0]?.id || null;
       }
       if (!id) return { shadow: true, ignored: 'ack-sem-mensagem-pendente' };
+      if (!ledger.getMessage(id)) {
+        this.metrics.earlyAcks = this.metrics.earlyAcks || {};
+        this.metrics.earlyAcks[id] = { pane: entry.pane, at: this.now() };
+        this.#saveState();
+        return { shadow: true, status: 'early_ack_buffered', id };
+      }
       const message = ledger.getMessage(id);
       if (!message || message.state !== 'delivered_unacked') {
         return { shadow: true, ignored: 'estado-nao-entregue', id };
