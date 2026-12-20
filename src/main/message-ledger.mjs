@@ -797,6 +797,9 @@ export class MessageLedger {
     const principal = this.#principal(auth, ['bridge', 'agent', 'leandro']);
     const message = this.getMessage(id);
     if (!message) throw new LedgerError('unknown_message', id);
+    if (message.risk === 'T2' && message.state === 'input_required' && principal.role !== 'leandro') {
+      throw new LedgerError('t2_awaiting_leandro', 'T2 input_required so sai com aprovacao autenticada de Leandro');
+    }
     if (!TRANSITIONS[message.state]?.includes(toState)) {
       throw new LedgerError('invalid_transition',
         `${message.state} -> ${toState} is not a legal transition`);
