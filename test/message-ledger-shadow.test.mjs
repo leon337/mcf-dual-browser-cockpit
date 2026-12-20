@@ -311,3 +311,18 @@ test('leitor divergente ou ausente nao transiciona', () => {
     assert.equal(observer.ledger.getMessage('e2e-shadow-1').state, 'delivered_unacked');
   } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('observeBridgeAck transiciona uma vez e pane divergente nao', () => {
+  const { dir, flagFile, observer } = setup();
+  try {
+    writeFileSync(flagFile, '1');
+    observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } });
+    const bad = observer.observeBridgeAck({ accepted: true, ackMarker: 'shadow:e2e-shadow-1', pane: 'pane-x' });
+    assert.equal(bad.status, 'failed_closed');
+    assert.equal(observer.ledger.getMessage('e2e-shadow-1').state, 'delivered_unacked');
+    const ok = observer.observeBridgeAck({ accepted: true, ackMarker: 'shadow:e2e-shadow-1', pane: 'pane-a3662b9a4a' });
+    assert.equal(ok.status, 'accepted');
+    const again = observer.observeBridgeAck({ accepted: true, ackMarker: 'shadow:e2e-shadow-1', pane: 'pane-a3662b9a4a' });
+    assert.notEqual(again.status, 'accepted');
+  } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
+});
