@@ -116,3 +116,31 @@ test('segunda mensagem da conversa fica queued e despacha apos ack da primeira',
     assert.equal(observer.ledger.getMessage('e2e-shadow-2').state, 'delivered_unacked');
   } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('fila duravel e metricas sobrevivem a restart do observador', () => {
+  const { dir, flagFile, observer } = setup();
+  const dbPath = join(dir, 'ledger.sqlite3');
+  try {
+    writeFileSync(flagFile, '1');
+    const m2 = MSG.replace('e2e-shadow-1', 'e2e-shadow-2');
+    observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } });
+    assert.equal(observer.observeSend({ pane: 'pane-a3662b9a4a', message: m2, result: { ok: true } }).status, 'queued');
+    assert.equal(observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } }).status, 'duplicate_suppressed');
+    const hashBefore = observer.status().stateHash;
+    observer.close();
+    // Restart: novo observador, mesmo db/state.
+    const revived = new LedgerShadowObserver({ dbPath, flagFile });
+    try {
+      assert.equal(revived.metrics.duplicateSuppressed, 1);
+      assert.equal(revived.metrics.observedSends, 2);
+      revived.status(); const first = revived.ledger.getMessage('e2e-shadow-1');
+      const ack = (perf) => revived.observeAck({ id: 'e2e-shadow-1', performative: perf, ackHash: ackHash({ id: 'e2e-shadow-1', payloadHash: first.payload_hash, performative: perf, fromAgent: 'emily', toAgent: 'atlas' }) });
+      assert.equal(ack('accepted').status, 'accepted');
+      assert.equal(ack('completed').status, 'completed');
+      assert.equal(revived.ledger.getMessage('e2e-shadow-2').state, 'delivered_unacked');
+      assert.equal(revived.status().chain.ok, true);
+      assert.notEqual(revived.status().stateHash, hashBefore);
+      assert.ok(revived.metrics.accepted.length >= 1);
+    } finally { revived.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

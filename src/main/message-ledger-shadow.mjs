@@ -14,7 +14,7 @@
 // D4 correto apresentado pelo destinatário (rota /v1/ledger-shadow/ack)
 // ou pelo ack medido da bridge (ackMarker aceito).
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 
 import { MessageLedger, ackHash, payloadHash } from './message-ledger.mjs';
 
@@ -69,9 +69,10 @@ export function parseMcfEnvelope(message) {
 }
 
 export class LedgerShadowObserver {
-  constructor({ dbPath, flagFile, now = () => Date.now() }) {
+  constructor({ dbPath, flagFile, stateFile, now = () => Date.now() }) {
     this.dbPath = dbPath;
     this.flagFile = flagFile;
+    this.stateFile = stateFile || (dbPath ? dbPath + '.observer.json' : null);
     this.now = now;
     this.ledger = null;
     this.initialized = false;
@@ -84,6 +85,38 @@ export class LedgerShadowObserver {
     };
     this.sentAt = new Map();
     this.pendingQueued = new Map();
+    this.#loadState();
+  }
+
+  // Estado duravel do observador: fila pendente + metricas sobrevivem a
+  // restart do cockpit. O ledger continua a fonte de verdade das
+  // mensagens; este arquivo guarda so a entrega ja executada aguardando
+  // despacho e os contadores/latencias acumulados.
+  #loadState() {
+    try {
+      if (!this.stateFile || !existsSync(this.stateFile)) return;
+      const saved = JSON.parse(readFileSync(this.stateFile, 'utf8'));
+      if (saved.metrics) this.metrics = { ...this.metrics, ...saved.metrics };
+      for (const [id, pending] of Object.entries(saved.pendingQueued || {})) {
+        this.pendingQueued.set(id, pending);
+      }
+      for (const [id, at] of Object.entries(saved.sentAt || {})) {
+        this.sentAt.set(id, at);
+      }
+    } catch { /* estado corrompido: recomeca metricas, ledger intacto */ }
+  }
+
+  #saveState() {
+    try {
+      if (!this.stateFile) return;
+      const tmp = this.stateFile + '.tmp';
+      writeFileSync(tmp, JSON.stringify({
+        metrics: this.metrics,
+        pendingQueued: Object.fromEntries(this.pendingQueued),
+        sentAt: Object.fromEntries(this.sentAt),
+      }), { mode: 0o600 });
+      renameSync(tmp, this.stateFile);
+    } catch { /* best-effort: shadow nunca quebra o fluxo */ }
   }
 
   enabled() {
@@ -144,6 +177,7 @@ export class LedgerShadowObserver {
         && existing.to_agent === toAgent
         && existing.payload_hash === payloadHash({ body: String(message) })) {
         this.metrics.duplicateSuppressed += 1;
+        this.#saveState();
         return { shadow: true, status: 'duplicate_suppressed', id: envelope.id };
       }
       const sent = ledger.enqueue(`shadow:${fromAgent}`, {
@@ -159,6 +193,7 @@ export class LedgerShadowObserver {
       });
       if (sent.status === 'duplicate_suppressed') {
         this.metrics.duplicateSuppressed += 1;
+        this.#saveState();
         return { shadow: true, status: 'duplicate_suppressed', id: envelope.id };
       }
       this.metrics.observedSends += 1;
@@ -175,6 +210,7 @@ export class LedgerShadowObserver {
       } catch (error) {
         if (error?.code !== 'in_flight_conflict') throw error;
         this.pendingQueued.set(envelope.id, { pane, result });
+        this.#saveState();
         return { shadow: true, status: 'queued', id: envelope.id };
       }
       if (dispatched.status === 'failed_closed') {
@@ -184,11 +220,13 @@ export class LedgerShadowObserver {
         // Uma em voo por conversa: guarda a entrega ja executada pela
         // bridge para despachar no ack da anterior (dispatcher shadow).
         this.pendingQueued.set(envelope.id, { pane, result });
+        this.#saveState();
         return { shadow: true, status: 'queued', id: envelope.id };
       }
       if (result?.ok || result?.deliveryConfirmed || result?.domPresent) {
         ledger.markDeliveredUnacked('shadow:bridge', envelope.id);
         this.metrics.delivered.push({ id: envelope.id, at: this.now() });
+        this.#saveState();
         return { shadow: true, status: 'delivered_unacked', id: envelope.id };
       }
       return { shadow: true, status: 'dispatching', id: envelope.id };
@@ -216,6 +254,7 @@ export class LedgerShadowObserver {
           latencyMs: started ? this.now() - started : null,
         });
       }
+      this.#saveState();
       return { shadow: true, status: result.status, id };
     } catch (error) {
       this.metrics.errors.push({ where: 'observeAck', error: String(error?.code || error?.message || error) });
@@ -242,6 +281,7 @@ export class LedgerShadowObserver {
       throw error;
     }
     this.pendingQueued.delete(next.id);
+    this.#saveState();
     if (dispatched.status === 'failed_closed') return;
     if (pending.result?.ok || pending.result?.deliveryConfirmed || pending.result?.domPresent) {
       ledger.markDeliveredUnacked('shadow:bridge', next.id);
@@ -279,6 +319,7 @@ export class LedgerShadowObserver {
   }
 
   status() {
+    if (this.enabled() && !this.ledger) this.#ensure();
     const base = {
       shadow: true,
       enabled: this.enabled(),
