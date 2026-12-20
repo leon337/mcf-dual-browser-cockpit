@@ -244,7 +244,7 @@ test('ator divergente em duplicata falha actor_mismatch e baseline sobrevive', (
     writeFileSync(flagFile, '1');
     observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } });
     assert.throws(
-      () => observer.ledger.recordDuplicateSuppressed('shadow:emily', 'e2e-shadow-1'),
+      () => observer.ledger.recordDuplicateSuppressed('shadow:mestre', 'e2e-shadow-1'),
       /ator nao e o remetente/);
     observer.metrics.duplicateSuppressed = 2;
     observer.rebuildFromEvents();
