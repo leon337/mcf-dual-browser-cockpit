@@ -305,8 +305,8 @@ export class LedgerShadowObserver {
       if (result?.ok || result?.deliveryConfirmed || result?.domPresent) {
         ledger.markDeliveredUnacked('shadow:bridge', envelope.id);
         if (envelope.risk === 'T2') {
-          ledger.transition(`shadow:${toAgent}`, envelope.id, 'accepted', {});
-          ledger.transition(`shadow:${toAgent}`, envelope.id, 'input_required', {});
+          ledger.transition(`shadow:${toAgent}`, envelope.id, 'accepted', { ackHash: ackHash({ id: envelope.id, payloadHash: payloadHash({ body: String(message) }), performative: 'accepted', fromAgent, toAgent }) });
+          ledger.transition(`shadow:${toAgent}`, envelope.id, 'input_required', { ackHash: ackHash({ id: envelope.id, payloadHash: payloadHash({ body: String(message) }), performative: 'input_required', fromAgent, toAgent }) });
           this.metrics.delivered.push({ id: envelope.id, at: this.now() });
           this.#saveState();
           return { shadow: true, status: 'input_required', id: envelope.id };
@@ -314,7 +314,7 @@ export class LedgerShadowObserver {
         const early = (this.metrics.earlyAcks || {})[envelope.id];
         if (early && early.pane === pane) {
           delete this.metrics.earlyAcks[envelope.id];
-          ledger.transition(`shadow:${toAgent}`, envelope.id, 'accepted', {});
+          ledger.transition(`shadow:${toAgent}`, envelope.id, 'accepted', { ackHash: ackHash({ id: envelope.id, payloadHash: payloadHash({ body: String(message) }), performative: 'accepted', fromAgent, toAgent }) });
           this.metrics.delivered.push({ id: envelope.id, at: this.now() });
           this.#saveState();
           return { shadow: true, status: 'accepted', id: envelope.id, earlyAck: true };
