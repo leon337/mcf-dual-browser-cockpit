@@ -267,3 +267,20 @@ test('corrupcao de events no replay vira stateError e desliga shadow', () => {
     revived.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('rebuild repetido grava um unico evento de baseline', () => {
+  const { dir, flagFile, observer } = setup();
+  try {
+    writeFileSync(flagFile, '1');
+    observer.status();
+    observer.metrics.duplicateSuppressed = 2;
+    observer.rebuildFromEvents();
+    observer.rebuildFromEvents();
+    observer.rebuildFromEvents();
+    const baselines = observer.ledger.listEvents().filter((e) =>
+      e.event_type === 'config_recorded'
+      && JSON.parse(e.data_json).config?.baselineDuplicateSuppressed);
+    assert.equal(baselines.length, 1);
+    assert.equal(observer.metrics.duplicateSuppressed, 2);
+  } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
+});

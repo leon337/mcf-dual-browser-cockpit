@@ -14,6 +14,7 @@
 // D4 correto apresentado pelo destinatário (rota /v1/ledger-shadow/ack)
 // ou pelo ack medido da bridge (ackMarker aceito).
 
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 
 import { MessageLedger, ackHash, payloadHash } from './message-ledger.mjs';
@@ -131,12 +132,18 @@ export class LedgerShadowObserver {
       }
     }
     const dupEvents = events.filter((e) => e.event_type === 'duplicate_suppressed').length;
-    if ((this.metrics.duplicateSuppressed || 0) > dupEvents
-      && !events.some((e) => e.event_type === 'config_recorded'
-        && JSON.parse(e.data_json || '{}').baselineDuplicateSuppressed)) {
+    const baselineEvent = events.find((e) => e.event_type === 'config_recorded'
+      && JSON.parse(e.data_json || '{}').config?.baselineDuplicateSuppressed);
+    const baselineValue = baselineEvent
+      ? JSON.parse(baselineEvent.data_json).config.baselineDuplicateSuppressed : 0;
+    this.metrics.duplicateSuppressed = Math.max(
+      this.metrics.duplicateSuppressed || 0, dupEvents, baselineValue);
+    if (this.metrics.duplicateSuppressed > dupEvents && !baselineEvent) {
       ledger.recordConfig('shadow:bridge', {
         baselineDuplicateSuppressed: this.metrics.duplicateSuppressed,
         origem: 'observer.json transicao shadow',
+        snapshotHash: createHash('sha256').update(JSON.stringify(this.metrics)).digest('hex'),
+        ator: 'shadow:bridge',
       });
     }
     this.#saveState();
