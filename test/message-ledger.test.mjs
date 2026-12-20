@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import {
+  AGENT_CARD_TTL_MS,
+  DEFAULT_BACKOFF_SCHEDULE_MS,
+  DEFAULT_LEASE_MS,
   MessageLedger,
   ackHash,
   canonicalJson,
@@ -67,7 +70,10 @@ function deliver(ledger, id) {
 function ack(ledger, id, performative, auth = 'tok-atlas') {
   const message = ledger.getMessage(id);
   return ledger.transition(auth, id, performative, {
-    ackHash: ackHash({ id, payloadHash: message.payload_hash, performative }),
+    ackHash: ackHash({
+      id, payloadHash: message.payload_hash, performative,
+      fromAgent: message.from_agent, toAgent: message.to_agent,
+    }),
   });
 }
 
@@ -83,11 +89,76 @@ test('hash canonizado estrito: sem colisões por campo volátil ou valor lossy',
   assert.equal(canonicalJson({ b: 1, a: 2 }), '{"a":2,"b":1}');
 });
 
-test('ack_hash segue a fórmula arbitrada D4 literal', () => {
+test('ack_hash segue a fórmula arbitrada D4 do Mestre', () => {
   const hash = payloadHash({ objetivo: 'x' });
   assert.equal(
-    ackHash({ id: 'm1', payloadHash: hash, performative: 'accepted' }),
-    sha256Hex(`m1+${hash}+accepted`),
+    ackHash({
+      id: 'm1', payloadHash: hash, performative: 'accepted',
+      fromAgent: 'emily', toAgent: 'atlas',
+    }),
+    sha256Hex(`m1|${hash}|accepted|emily|atlas`),
+  );
+  // Sem de/para não há ack_hash válido; trocar os agentes muda o hash.
+  assert.throws(
+    () => ackHash({ id: 'm1', payloadHash: hash, performative: 'accepted' }),
+    /requires fromAgent and toAgent/,
+  );
+  assert.notEqual(
+    ackHash({ id: 'm1', payloadHash: hash, performative: 'accepted', fromAgent: 'atlas', toAgent: 'emily' }),
+    sha256Hex(`m1|${hash}|accepted|emily|atlas`),
+  );
+});
+
+test('defaults arbitrados: lease 10min, backoff 5/15/45s, Agent Card TTL 15min', () => {
+  assert.equal(DEFAULT_LEASE_MS, 600_000);
+  assert.deepEqual([...DEFAULT_BACKOFF_SCHEDULE_MS], [5_000, 15_000, 45_000]);
+  assert.equal(AGENT_CARD_TTL_MS, 900_000);
+  const ledger = new MessageLedger({ authenticate });
+  assert.equal(ledger.leaseMs, 600_000);
+  assert.deepEqual(ledger.backoffScheduleMs, [5_000, 15_000, 45_000]);
+  ledger.close();
+});
+
+test('Agent Card versionado com TTL: expirado falha fechado, refresh reabre', () => {
+  const { ledger, enqueue, setNow } = setup();
+  const card = ledger.getAgentCard('atlas');
+  assert.equal(card.version, '1.0');
+  assert.equal(card.expired, false);
+  assert.equal(
+    Date.parse(card.expiresAt) - Date.parse(card.issuedAt),
+    AGENT_CARD_TTL_MS,
+  );
+  enqueue('m1');
+  deliver(ledger, 'm1');
+  setNow(T0 + AGENT_CARD_TTL_MS + 1);
+  assert.equal(ledger.getAgentCard('atlas').expired, true);
+  assert.throws(() => enqueue('m2'), /no fresh Agent Card/);
+  assert.throws(() => ack(ledger, 'm1', 'accepted'), /no fresh Agent Card/);
+  // Bridge re-registra (refresh) com nova versão; fluxo volta.
+  ledger.registerAgent('tok-bridge', {
+    agentId: 'atlas', profileId: 'vision-lab-web', cardVersion: '1.1',
+    capabilities: ['ack-semantico'],
+  });
+  ledger.registerAgent('tok-bridge', { agentId: 'emily', profileId: 'profile-emily' });
+  assert.equal(ledger.getAgentCard('atlas').version, '1.1');
+  assert.deepEqual(ledger.getAgentCard('atlas').capabilities, ['ack-semantico']);
+  // m1 venceu o deadline de 60s durante o TTL; novo fluxo com prazo novo.
+  const sent = enqueue('m3', { deadline: new Date(T0 + AGENT_CARD_TTL_MS + 120_000).toISOString() });
+  assert.equal(sent.status, 'queued');
+});
+
+test('enums estritos de risk/performative e observedProfileId obrigatório', () => {
+  const { ledger, enqueue } = setup();
+  assert.throws(() => enqueue('x1', { risk: 't2' }), /risk must be one of/);
+  assert.throws(() => enqueue('x2', { risk: 'T3' }), /risk must be one of/);
+  assert.throws(() => enqueue('x3', { performative: 'Request' }), /performative must be/);
+  assert.throws(() => enqueue('x4', { performative: 'explode' }), /performative must be/);
+  assert.equal(enqueue('ok', { risk: 'T0', performative: 'inform' }).status, 'queued');
+  assert.throws(() => ledger.dispatch('tok-bridge', 'ok'), /observed recipient profile/);
+  assert.equal(ledger.getMessage('ok').state, 'queued');
+  assert.equal(
+    ledger.dispatch('tok-bridge', 'ok', { observedProfileId: 'vision-lab-web' }).status,
+    'dispatching',
   );
 });
 
@@ -201,7 +272,7 @@ test('prazo imposto: enqueue vencido, dispatch vencido e ack tardio expired_ack'
 });
 
 test('tentativas com teto e backoff', () => {
-  const { ledger, enqueue, setNow } = setup({ maxAttempts: 2, backoffBaseMs: 1_000 });
+  const { ledger, enqueue, setNow } = setup({ maxAttempts: 2, backoffScheduleMs: [1_000] });
   enqueue('m1');
   ledger.dispatch('tok-bridge', 'm1', { observedProfileId: 'vision-lab-web' });
   const requeued = ledger.reconcile('tok-bridge', 'm1', 'not_found');
@@ -258,7 +329,7 @@ test('seq contíguo, uma em voo por conversa, conversas em paralelo', () => {
   });
   assert.equal(b1.message.seq, 1);
   deliver(ledger, 'a1');
-  assert.throws(() => ledger.dispatch('tok-bridge', 'a2'), /in-flight/);
+  assert.throws(() => ledger.dispatch('tok-bridge', 'a2', { observedProfileId: 'vision-lab-web' }), /in-flight/);
   assert.equal(
     ledger.dispatch('tok-bridge', 'b1', { observedProfileId: 'mestre-mcf' }).status,
     'dispatching',

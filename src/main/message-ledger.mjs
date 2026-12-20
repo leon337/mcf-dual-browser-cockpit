@@ -1,4 +1,4 @@
-// MCF message ledger v0.2 — prototype, not wired into the live bridge.
+// MCF message ledger v0.3 — prototype, not wired into the live bridge.
 //
 // Corrections from Emily's independent audit of commit 3836539 (2026-12-20),
 // which blocked live E2E/integration until fixed and retested:
@@ -10,8 +10,11 @@
 // - Payloads are never persisted or exported: only hash, size and an
 //   optional external reference.
 // - Events form a hash chain (prev_hash/event_hash) and projections have
-//   a verifiable state hash. ack_hash uses the arbitrated D4 formula:
-//   sha256(`${id}+${payload_hash}+${performative}`).
+//   a verifiable state hash. ack_hash uses Mestre's arbitrated D4 formula:
+//   SHA-256(msg_id|hash_payload|performative|de_agent|para_agent).
+// - Arbitrated defaults: baton lease 10min, retry backoff 5s/15s/45s,
+//   Agent Card versioned with 15min TTL, strict risk/performative enums,
+//   and dispatch requires the observed recipient profile (fail closed).
 // - Deadlines are enforced (late ack => expired_ack), retries have a cap
 //   and backoff, the baton lease is distinct from the message deadline,
 //   input_required returns the baton to the sender, SQLite uses WAL +
@@ -133,10 +136,24 @@ export function payloadHash(payload) {
   return sha256Hex(canonicalJson(payload));
 }
 
-// Arbitrated D4 formula, literal concatenation with '+' separators.
-export function ackHash({ id, payloadHash: hash, performative }) {
-  return sha256Hex(`${id}+${hash}+${performative}`);
+// Mestre's arbitrated D4 formula, reiterated 2026-12-20:
+// SHA-256(msg_id|hash_payload|performative|de_agent|para_agent)
+export function ackHash({ id, payloadHash: hash, performative, fromAgent, toAgent }) {
+  if (!fromAgent || !toAgent) {
+    throw new LedgerError('ack_hash_agents_required',
+      'ack_hash requires fromAgent and toAgent (D4 formula)');
+  }
+  return sha256Hex(`${id}|${hash}|${performative}|${fromAgent}|${toAgent}`);
 }
+
+export const RISKS = Object.freeze(['T0', 'T1', 'T2']);
+export const PERFORMATIVES = Object.freeze([
+  'request', 'query', 'propose', 'inform', 'ack', 'agree', 'refuse',
+  'not-understood', 'working', 'input-required', 'completed', 'failed', 'cancel',
+]);
+export const DEFAULT_LEASE_MS = 10 * 60_000;
+export const DEFAULT_BACKOFF_SCHEDULE_MS = Object.freeze([5_000, 15_000, 45_000]);
+export const AGENT_CARD_TTL_MS = 15 * 60_000;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS events (
@@ -154,7 +171,11 @@ CREATE TABLE IF NOT EXISTS agents (
   agent_id TEXT PRIMARY KEY,
   profile_id TEXT NOT NULL UNIQUE,
   status TEXT NOT NULL DEFAULT 'ready',
-  last_seen_at TEXT
+  last_seen_at TEXT,
+  card_version TEXT,
+  card_capabilities_json TEXT,
+  card_issued_at TEXT,
+  card_expires_at TEXT
 );
 CREATE TABLE IF NOT EXISTS conversations (
   id TEXT PRIMARY KEY,
@@ -197,9 +218,9 @@ export class MessageLedger {
     dbPath = ':memory:',
     now = () => Date.now(),
     authenticate,
-    leaseMs = 5 * 60_000,
-    maxAttempts = 3,
-    backoffBaseMs = 1_000,
+    leaseMs = DEFAULT_LEASE_MS,
+    maxAttempts = 4,
+    backoffScheduleMs = DEFAULT_BACKOFF_SCHEDULE_MS,
     busyTimeoutMs = 5_000,
   } = {}) {
     if (typeof authenticate !== 'function') {
@@ -212,7 +233,7 @@ export class MessageLedger {
     this.now = now;
     this.leaseMs = leaseMs;
     this.maxAttempts = maxAttempts;
-    this.backoffBaseMs = backoffBaseMs;
+    this.backoffScheduleMs = [...backoffScheduleMs];
     this.db = new DatabaseSync(dbPath);
     this.db.exec(`PRAGMA busy_timeout = ${Number(busyTimeoutMs)};`);
     if (dbPath !== ':memory:') {
@@ -220,6 +241,23 @@ export class MessageLedger {
       this.db.exec('PRAGMA synchronous = FULL;');
     }
     this.db.exec(SCHEMA);
+    this.#migrate();
+  }
+
+  // Additive migration for ledger files created by earlier prototypes.
+  #migrate() {
+    const columns = this.db.prepare('PRAGMA table_info(agents)').all()
+      .map((row) => row.name);
+    for (const [name, type] of [
+      ['card_version', 'TEXT'],
+      ['card_capabilities_json', 'TEXT'],
+      ['card_issued_at', 'TEXT'],
+      ['card_expires_at', 'TEXT'],
+    ]) {
+      if (!columns.includes(name)) {
+        this.db.exec(`ALTER TABLE agents ADD COLUMN ${name} ${type};`);
+      }
+    }
   }
 
   close() {
@@ -315,9 +353,21 @@ export class MessageLedger {
       case 'agent_registered':
         this.db
           .prepare(
-            'INSERT INTO agents (agent_id, profile_id, status, last_seen_at) VALUES (?, ?, ?, ?) ON CONFLICT(agent_id) DO UPDATE SET profile_id = excluded.profile_id, last_seen_at = excluded.last_seen_at',
+            `INSERT INTO agents (agent_id, profile_id, status, last_seen_at,
+               card_version, card_capabilities_json, card_issued_at, card_expires_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(agent_id) DO UPDATE SET
+               profile_id = excluded.profile_id,
+               last_seen_at = excluded.last_seen_at,
+               card_version = excluded.card_version,
+               card_capabilities_json = excluded.card_capabilities_json,
+               card_issued_at = excluded.card_issued_at,
+               card_expires_at = excluded.card_expires_at`,
           )
-          .run(data.agentId, data.profileId, data.status || 'ready', data.at);
+          .run(data.agentId, data.profileId, data.status || 'ready', data.at,
+            data.cardVersion || null,
+            data.capabilities ? JSON.stringify(data.capabilities) : null,
+            data.cardIssuedAt || null, data.cardExpiresAt || null);
         break;
       case 'conversation_opened':
         this.db
@@ -372,7 +422,9 @@ export class MessageLedger {
     }
   }
 
-  registerAgent(auth, { agentId, profileId }) {
+  registerAgent(auth, {
+    agentId, profileId, cardVersion = '1.0', capabilities = [], cardTtlMs = AGENT_CARD_TTL_MS,
+  }) {
     this.#principal(auth, ['bridge']);
     const existing = this.getAgent(agentId);
     if (existing && existing.profile_id !== profileId) {
@@ -385,9 +437,15 @@ export class MessageLedger {
       throw new LedgerError('profile_binding_conflict',
         `profile ${profileId} already bound to agent ${byProfile.agent_id}`);
     }
+    const issuedAtMs = this.now();
     return this.#tx(() => this.#append('agent_registered', {
       actorAgent: 'bridge',
-      data: { agentId, profileId, status: 'ready', at: this.#iso() },
+      data: {
+        agentId, profileId, status: 'ready', at: this.#iso(issuedAtMs),
+        cardVersion, capabilities,
+        cardIssuedAt: this.#iso(issuedAtMs),
+        cardExpiresAt: this.#iso(issuedAtMs + cardTtlMs),
+      },
     }));
   }
 
@@ -420,6 +478,31 @@ export class MessageLedger {
 
   getAgent(agentId) {
     return this.db.prepare('SELECT * FROM agents WHERE agent_id = ?').get(agentId) || null;
+  }
+
+  getAgentCard(agentId) {
+    const agent = this.getAgent(agentId);
+    if (!agent) return null;
+    return {
+      agentId: agent.agent_id,
+      profileId: agent.profile_id,
+      version: agent.card_version,
+      capabilities: agent.card_capabilities_json
+        ? JSON.parse(agent.card_capabilities_json) : [],
+      issuedAt: agent.card_issued_at,
+      expiresAt: agent.card_expires_at,
+      expired: !agent.card_expires_at
+        || Date.parse(agent.card_expires_at) <= this.now(),
+    };
+  }
+
+  #requireFreshCard(agentId, role) {
+    const card = this.getAgentCard(agentId);
+    if (!card || card.expired) {
+      throw new LedgerError('agent_card_expired',
+        `${role} ${agentId} has no fresh Agent Card (TTL 15min); bridge must re-register/refresh`);
+    }
+    return card;
   }
 
   getConversation(id) {
@@ -511,6 +594,13 @@ export class MessageLedger {
     supersedes = null,
     approvalAuth = null,
   }) {
+    if (!RISKS.includes(risk)) {
+      throw new LedgerError('invalid_risk', `risk must be one of ${RISKS.join('/')}, got ${risk}`);
+    }
+    if (!PERFORMATIVES.includes(performative)) {
+      throw new LedgerError('invalid_performative',
+        `performative must be one of ${PERFORMATIVES.join('/')}, got ${performative}`);
+    }
     const sender = this.#principal(auth, ['agent', 'leandro']);
     if (risk === 'T2') {
       const approver = approvalAuth ? this.#principal(approvalAuth, ['leandro']) : null;
@@ -527,6 +617,8 @@ export class MessageLedger {
     if (!this.getAgent(toAgent)) {
       throw new LedgerError('unknown_agent', `recipient not registered: ${toAgent}`);
     }
+    this.#requireFreshCard(sender.agentId, 'sender');
+    this.#requireFreshCard(toAgent, 'recipient');
     const conversation = this.getConversation(conversationId);
     if (!conversation) throw new LedgerError('unknown_conversation', conversationId);
     if (conversation.state !== 'open') {
@@ -698,10 +790,17 @@ export class MessageLedger {
           throw new LedgerError('profile_mismatch',
             `recipient ${principal.agentId} is not bound to profile ${principal.profileId}`);
         }
-        const expected = ackHash({ id, payloadHash: message.payload_hash, performative: toState });
+        this.#requireFreshCard(principal.agentId, 'recipient');
+        const expected = ackHash({
+          id,
+          payloadHash: message.payload_hash,
+          performative: toState,
+          fromAgent: message.from_agent,
+          toAgent: message.to_agent,
+        });
         if (!providedAckHash || providedAckHash !== expected) {
           throw new LedgerError('ack_hash_mismatch',
-            'ack must carry sha256(id+payload_hash+performative) computed by the recipient');
+            'ack must carry SHA-256(msg_id|hash_payload|performative|de_agent|para_agent) computed by the recipient');
         }
       } catch (err) {
         this.#tx(() => this.#append('ack_rejected', {
@@ -741,8 +840,13 @@ export class MessageLedger {
         throw new LedgerError('retry_backoff',
           `retry of ${id} not before ${message.next_attempt_at}`);
       }
+      if (!observedProfileId) {
+        throw new LedgerError('observed_profile_required',
+          'dispatch requires the observed recipient profile; absence fails closed');
+      }
+      this.#requireFreshCard(message.to_agent, 'recipient');
       const recipient = this.getAgent(message.to_agent);
-      if (observedProfileId && recipient && observedProfileId !== recipient.profile_id) {
+      if (recipient && observedProfileId !== recipient.profile_id) {
         return this.#tx(() => {
           this.#appendState(message, 'failed_closed', {
             actorAgent: 'bridge', reason: `observed_profile_mismatch:${observedProfileId}`,
@@ -816,7 +920,9 @@ export class MessageLedger {
             actorAgent: 'bridge', reason: 'attempts_exhausted', attempts,
           });
         } else {
-          const backoffMs = this.backoffBaseMs * 2 ** (attempts - 1);
+          const backoffMs = this.backoffScheduleMs[
+            Math.min(attempts - 1, this.backoffScheduleMs.length - 1)
+          ];
           this.#appendState(current, 'queued', {
             actorAgent: 'bridge',
             reason: 'reconciled_not_found',
