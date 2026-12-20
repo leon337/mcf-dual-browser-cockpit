@@ -348,6 +348,28 @@ export class LedgerShadowObserver {
     }
   }
 
+  // Ack automatico na leitura: bridge detectou leitura no painel do
+  // destinatario; registra accepted D4 sem polling nem registro manual.
+  // Idempotente: leitura repetida nao duplica transicao nem metrica.
+  observeRead({ id } = {}) {
+    try {
+      if (!this.enabled()) return { shadow: false };
+      const ledger = this.#ensure();
+      const message = ledger.getMessage(id);
+      if (!message) return { shadow: true, error: 'unknown_message', id };
+      if (message.state !== 'delivered_unacked') {
+        return { shadow: true, status: message.state, id, duplicate: true };
+      }
+      const hash = ackHash({
+        id, payloadHash: message.payload_hash, performative: 'accepted',
+        fromAgent: message.from_agent, toAgent: message.to_agent,
+      });
+      return this.observeAck({ id, performative: 'accepted', ackHash: hash });
+    } catch (error) {
+      return { shadow: true, error: String(error?.code || error?.message || error), id };
+    }
+  }
+
   // Sweep: expira in-flight vencida e despacha queued sem depender de ack.
   sweep() {
     if (!this.enabled()) return { shadow: false };
@@ -444,6 +466,11 @@ export class LedgerShadowObserver {
           return lat.length ? lat[Math.min(lat.length - 1, Math.ceil(lat.length * 0.95) - 1)] : null;
         })(),
         ackMaxMs: this.metrics.accepted.reduce((mx, a) => Math.max(mx, a.latencyMs || 0), 0) || null,
+        ackWindow9P95Ms: (() => {
+          const lat = this.metrics.accepted.slice(-9).map((a) => a.latencyMs)
+            .filter((v) => v != null).sort((a, b) => a - b);
+          return lat.length ? lat[Math.min(lat.length - 1, Math.ceil(lat.length * 0.95) - 1)] : null;
+        })(),
       },
     };
     if (!this.ledger) return { ...base, initialized: false };
