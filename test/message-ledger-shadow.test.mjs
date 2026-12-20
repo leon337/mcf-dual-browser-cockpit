@@ -298,3 +298,16 @@ test('ack automatico na leitura e idempotente com janela p95', () => {
     assert.ok(observer.status().metrics.ackWindow9P95Ms != null);
   } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('leitor divergente ou ausente nao transiciona', () => {
+  const { dir, flagFile, observer } = setup();
+  try {
+    writeFileSync(flagFile, '1');
+    observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } });
+    assert.equal(observer.observeRead({ id: 'e2e-shadow-1' }).status, 'failed_closed');
+    assert.equal(observer.observeRead({
+      id: 'e2e-shadow-1', readerPane: 'pane-x', readerAgent: 'mestre', readerProfile: 'mestre-mcf',
+    }).status, 'failed_closed');
+    assert.equal(observer.ledger.getMessage('e2e-shadow-1').state, 'delivered_unacked');
+  } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
+});

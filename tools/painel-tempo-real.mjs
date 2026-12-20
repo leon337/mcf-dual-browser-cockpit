@@ -31,7 +31,7 @@ async function tick(){
   const esc=(x)=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); feed.innerHTML = d.messages.map(m =>
     '<li><b>'+esc(m.from_agent)+' → '+esc(m.to_agent)+'</b> '+esc(m.state)+
     ' <small>'+esc(m.id)+' · '+String(m.payload_hash).slice(0,8)+
-    (m.responde_a ? ' · responde-a '+m.responde_a : '')+'</small></li>').join('');
+    (m.responde_a ? ' · responde-a '+esc(m.responde_a) : '')+'</small></li>').join('');
 }
 tick(); setInterval(tick, 2000);
 </script>`;
