@@ -326,3 +326,14 @@ test('observeBridgeAck transiciona uma vez e pane divergente nao', () => {
     assert.notEqual(again.status, 'accepted');
   } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('ack real sem marker shadow reconcilia com pendente do pane', () => {
+  const { dir, flagFile, observer } = setup();
+  try {
+    writeFileSync(flagFile, '1');
+    observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } });
+    const r = observer.observeBridgeAck({ accepted: true, ackMarker: 'OK-missao-atlas-abc', pane: 'pane-a3662b9a4a' });
+    assert.equal(r.status, 'accepted');
+    assert.equal(observer.ledger.getMessage('e2e-shadow-1').state, 'accepted');
+  } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
+});

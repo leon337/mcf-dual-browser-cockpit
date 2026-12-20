@@ -433,9 +433,23 @@ export class LedgerShadowObserver {
     try {
       if (!this.enabled() || !entry?.accepted) return { shadow: false };
       const marker = String(entry.ackMarker || '');
-      const id = marker.startsWith('shadow:') ? marker.slice('shadow:'.length) : null;
-      if (!id) return { shadow: true, ignored: 'ack-sem-id-shadow' };
       const ledger = this.#ensure();
+      let id = marker.startsWith('shadow:') ? marker.slice('shadow:'.length) : null;
+      if (!id) {
+        const m = marker.match(/msg-[A-Za-z0-9-]+/);
+        if (m && ledger.getMessage(m[0])) id = m[0];
+      }
+      if (!id) {
+        // Ack real sem marker MCF: reconcilia com a entregue nao ackada
+        // mais recente enderecada ao pane detectado pela bridge.
+        const reader = Object.entries(SHADOW_TRIANGLE)
+          .find(([, v]) => v.paneId === entry.pane)?.[0];
+        const pending = ledger.listMessages()
+          .filter((x) => x.state === 'delivered_unacked' && x.to_agent === reader)
+          .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+        id = pending[0]?.id || null;
+      }
+      if (!id) return { shadow: true, ignored: 'ack-sem-mensagem-pendente' };
       const message = ledger.getMessage(id);
       if (!message || message.state !== 'delivered_unacked') {
         return { shadow: true, ignored: 'estado-nao-entregue', id };
