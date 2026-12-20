@@ -111,14 +111,7 @@ export class LedgerShadowObserver {
       if (!this.stateFile) return;
       const tmp = this.stateFile + '.tmp';
       writeFileSync(tmp, JSON.stringify({
-        metrics: {
-        ...this.metrics,
-        ackP95Ms: (() => {
-          const lat = this.metrics.accepted.map((a) => a.latencyMs).filter((v) => v != null).sort((a, b) => a - b);
-          return lat.length ? lat[Math.min(lat.length - 1, Math.ceil(lat.length * 0.95) - 1)] : null;
-        })(),
-        ackMaxMs: this.metrics.accepted.reduce((mx, a) => Math.max(mx, a.latencyMs || 0), 0) || null,
-      },
+        metrics: this.metrics,
         pendingQueued: Object.fromEntries(this.pendingQueued),
         sentAt: Object.fromEntries(this.sentAt),
       }), { mode: 0o600 });
@@ -346,7 +339,14 @@ export class LedgerShadowObserver {
       shadow: true,
       enabled: this.enabled(),
       config: SHADOW_CONFIG,
-      metrics: this.metrics,
+      metrics: {
+        ...this.metrics,
+        ackP95Ms: (() => {
+          const lat = this.metrics.accepted.map((a) => a.latencyMs).filter((v) => v != null).sort((a, b) => a - b);
+          return lat.length ? lat[Math.min(lat.length - 1, Math.ceil(lat.length * 0.95) - 1)] : null;
+        })(),
+        ackMaxMs: this.metrics.accepted.reduce((mx, a) => Math.max(mx, a.latencyMs || 0), 0) || null,
+      },
     };
     if (!this.ledger) return { ...base, initialized: false };
     const messages = this.ledger.listMessages();
