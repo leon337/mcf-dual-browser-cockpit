@@ -55,7 +55,7 @@ export const TRANSITIONS = Object.freeze({
   delivered_unacked: ['accepted', 'refused', 'uncertain', 'cancelled', 'expired', 'superseded', 'failed_closed'],
   accepted: ['working', 'completed', 'refused', 'input_required', 'uncertain', 'cancelled'],
   working: ['completed', 'refused', 'input_required', 'uncertain', 'cancelled'],
-  input_required: ['working', 'completed', 'cancelled', 'uncertain'],
+  input_required: ['queued', 'working', 'completed', 'cancelled', 'uncertain'],
   uncertain: ['queued', 'delivered_unacked', 'accepted', 'failed_closed', 'expired'],
   completed: [],
   refused: [],
