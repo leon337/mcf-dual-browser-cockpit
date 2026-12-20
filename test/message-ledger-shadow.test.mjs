@@ -94,7 +94,7 @@ test('painel errado falha fechado; fora do triângulo é ignorado', () => {
       message: '[MCF v2] id=x1 tipo=request nivel=T1 de=sofia para=atlas conversa=conv-sofia-atlas',
       result: { ok: true },
     });
-    assert.equal(outside.ignored, 'fora-do-triangulo');
+    assert.equal(outside.ignored, 'fora-do-escopo-ciclo');
     assert.equal(parseMcfEnvelope('sem envelope'), null);
   } finally {
     observer.close();
@@ -153,4 +153,35 @@ test('envelope-template e ignorado sem seq nem failed_closed', () => {
     assert.equal(r.ignored, 'envelope-template-ou-invalido');
     assert.equal(observer.status().messages.length, 0);
   } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('sweep expira in-flight vencida e despacha queued sem substituto', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mcf-shadow-sweep-'));
+  const flagFile = join(dir, 'shadow.enabled'); writeFileSync(flagFile, '1');
+  let now = Date.now();
+  const observer = new LedgerShadowObserver({ dbPath: join(dir, 'ledger.sqlite3'), flagFile, now: () => now });
+  try {
+    observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } });
+    now += 121_000;
+    const m2 = MSG.replace('e2e-shadow-1', 'e2e-shadow-2');
+    assert.equal(observer.observeSend({ pane: 'pane-a3662b9a4a', message: m2, result: { ok: true } }).status, 'queued');
+    observer.sweep();
+    assert.equal(observer.ledger.getMessage('e2e-shadow-1').state, 'expired');
+    assert.equal(observer.ledger.getMessage('e2e-shadow-2').state, 'delivered_unacked');
+  } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('estado corrompido falha fechado e par fora do ciclo e ignorado', () => {
+  const { dir, flagFile, observer } = setup();
+  try {
+    writeFileSync(flagFile, '1');
+    const r = observer.observeSend({ pane: 'pane-3f26ea1186', message: '[MCF v2] id=x9 tipo=ack nivel=T0 de=emily para=mestre conversa=mcf-comunicacao-20261220', result: { ok: true } });
+    assert.equal(r.ignored, 'fora-do-escopo-ciclo');
+    observer.close();
+    writeFileSync(join(dir, 'ledger.sqlite3.observer.json'), '{corrompido');
+    const revived = new LedgerShadowObserver({ dbPath: join(dir, 'ledger.sqlite3'), flagFile });
+    assert.equal(revived.enabled(), false);
+    assert.ok(revived.status().stateError);
+    revived.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

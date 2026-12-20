@@ -85,6 +85,7 @@ export class LedgerShadowObserver {
     };
     this.sentAt = new Map();
     this.pendingQueued = new Map();
+    this.stateError = null;
     this.#loadState();
   }
 
@@ -103,7 +104,7 @@ export class LedgerShadowObserver {
       for (const [id, at] of Object.entries(saved.sentAt || {})) {
         this.sentAt.set(id, at);
       }
-    } catch { /* estado corrompido: recomeca metricas, ledger intacto */ }
+    } catch (error) { this.stateError = String(error?.message || error); }
   }
 
   #saveState() {
@@ -120,7 +121,7 @@ export class LedgerShadowObserver {
   }
 
   enabled() {
-    return Boolean(this.flagFile) && existsSync(this.flagFile);
+    return !this.stateError && Boolean(this.flagFile) && existsSync(this.flagFile);
   }
 
   #ensure() {
@@ -166,8 +167,9 @@ export class LedgerShadowObserver {
         return { shadow: true, ignored: 'envelope-template-ou-invalido' };
       }
       const { fromAgent, toAgent } = envelope;
-      if (!SHADOW_TRIANGLE[fromAgent] || !SHADOW_TRIANGLE[toAgent]) {
-        return { shadow: true, ignored: 'fora-do-triangulo' };
+      const cycle = { emily: 'atlas', atlas: 'mestre', mestre: 'emily' };
+      if (cycle[fromAgent] !== toAgent) {
+        return { shadow: true, ignored: 'fora-do-escopo-ciclo' };
       }
       const ledger = this.#ensure();
       const conversationId = envelope.conversationId
@@ -272,6 +274,27 @@ export class LedgerShadowObserver {
     }
   }
 
+  // Sweep: expira in-flight vencida e despacha queued sem depender de ack.
+  sweep() {
+    if (!this.enabled()) return { shadow: false };
+    const ledger = this.#ensure();
+    for (const conv of ['conv-emily-atlas', 'conv-atlas-mestre', 'conv-mestre-emily']) {
+      const msgs = ledger.listMessages().filter((m) => m.conversation_id === conv);
+      const inflight = msgs.find((m) => ['dispatching', 'delivered_unacked', 'accepted', 'working'].includes(m.state));
+      if (inflight && inflight.deadline && Date.parse(inflight.deadline) < this.now()
+        && ['dispatching', 'delivered_unacked'].includes(inflight.state)) {
+        try {
+          ledger.transition('shadow:' + inflight.to_agent, inflight.id, 'expired', {
+            ackHash: ackHash({ id: inflight.id, payloadHash: inflight.payload_hash, performative: 'expired', fromAgent: inflight.from_agent, toAgent: inflight.to_agent }),
+          });
+        } catch { /* expired_ack registra expiracao no ledger */ }
+      }
+      this.#dispatchNextQueued(ledger, conv);
+    }
+    this.#saveState();
+    return { shadow: true, swept: true };
+  }
+
   // Despacha a proxima queued da conversa apos ack/completed.
   #dispatchNextQueued(ledger, conversationId) {
     const next = ledger.listMessages()
@@ -334,10 +357,11 @@ export class LedgerShadowObserver {
   }
 
   status() {
-    if (this.enabled() && !this.ledger) this.#ensure();
+    if (this.enabled()) this.sweep();
     const base = {
       shadow: true,
       enabled: this.enabled(),
+      stateError: this.stateError,
       config: SHADOW_CONFIG,
       metrics: {
         ...this.metrics,
