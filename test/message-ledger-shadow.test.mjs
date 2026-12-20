@@ -144,3 +144,13 @@ test('fila duravel e metricas sobrevivem a restart do observador', () => {
     } finally { revived.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('envelope-template e ignorado sem seq nem failed_closed', () => {
+  const { dir, flagFile, observer } = setup();
+  try {
+    writeFileSync(flagFile, '1');
+    const r = observer.observeSend({ pane: 'pane-a3662b9a4a', message: '[MCF v2] id=msg-<N> tipo=request nivel=T1 de=emily para=atlas conversa=conv-emily-atlas', result: { ok: true } });
+    assert.equal(r.ignored, 'envelope-template-ou-invalido');
+    assert.equal(observer.status().messages.length, 0);
+  } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
+});

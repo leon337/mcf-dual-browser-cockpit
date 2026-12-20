@@ -111,7 +111,14 @@ export class LedgerShadowObserver {
       if (!this.stateFile) return;
       const tmp = this.stateFile + '.tmp';
       writeFileSync(tmp, JSON.stringify({
-        metrics: this.metrics,
+        metrics: {
+        ...this.metrics,
+        ackP95Ms: (() => {
+          const lat = this.metrics.accepted.map((a) => a.latencyMs).filter((v) => v != null).sort((a, b) => a - b);
+          return lat.length ? lat[Math.min(lat.length - 1, Math.ceil(lat.length * 0.95) - 1)] : null;
+        })(),
+        ackMaxMs: this.metrics.accepted.reduce((mx, a) => Math.max(mx, a.latencyMs || 0), 0) || null,
+      },
         pendingQueued: Object.fromEntries(this.pendingQueued),
         sentAt: Object.fromEntries(this.sentAt),
       }), { mode: 0o600 });
@@ -162,6 +169,9 @@ export class LedgerShadowObserver {
       if (!this.enabled()) return { shadow: false };
       const envelope = parseMcfEnvelope(message);
       if (!envelope) return { shadow: true, ignored: 'sem-envelope' };
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(envelope.id)) {
+        return { shadow: true, ignored: 'envelope-template-ou-invalido' };
+      }
       const { fromAgent, toAgent } = envelope;
       if (!SHADOW_TRIANGLE[fromAgent] || !SHADOW_TRIANGLE[toAgent]) {
         return { shadow: true, ignored: 'fora-do-triangulo' };
