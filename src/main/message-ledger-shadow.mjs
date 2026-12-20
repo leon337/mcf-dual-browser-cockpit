@@ -446,7 +446,7 @@ export class LedgerShadowObserver {
       initialized: this.initialized,
       chain: (() => { try { return this.ledger.verifyChain(); } catch (e) { this.stateError = this.stateError || String(e?.message || e); return { ok: false, error: String(e?.message || e) }; } })(),
       stateHash: this.ledger.stateHash(),
-      events: this.ledger.listEvents().length,
+      events: (() => { try { return this.ledger.listEvents().length; } catch { return null; } })(),
       messages: messages.map((m) => ({
         id: m.id, conversationId: m.conversation_id, seq: m.seq,
         from: m.from_agent, to: m.to_agent, state: m.state,
