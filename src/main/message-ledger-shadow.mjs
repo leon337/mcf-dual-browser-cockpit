@@ -118,6 +118,7 @@ export class LedgerShadowObserver {
     this.metrics = {
       ...this.metrics,
       observedSends: events.filter((e) => e.event_type === 'message_enqueued').length,
+      duplicateSuppressed: events.filter((e) => e.event_type === 'duplicate_suppressed').length,
       delivered,
       accepted,
     };
@@ -196,6 +197,7 @@ export class LedgerShadowObserver {
       this.ledger.recordConfig('shadow:bridge', { ...SHADOW_CONFIG });
       this.initialized = true;
       this.lastCardRenewal = this.now();
+      try { this.rebuildFromEvents(); } catch { /* replay best-effort na carga */ }
     } else if (this.now() - (this.lastCardRenewal || 0) > SHADOW_CONFIG.agentCardTtlMs / 2) {
       // Renovacao fail-closed: sem card valido nao ha enqueue/ack.
       for (const [agentId, { profileId }] of Object.entries(SHADOW_TRIANGLE)) {
@@ -234,6 +236,7 @@ export class LedgerShadowObserver {
         && existing.from_agent === fromAgent
         && existing.to_agent === toAgent
         && existing.payload_hash === payloadHash({ body: String(message) })) {
+        ledger.recordDuplicateSuppressed(`shadow:${fromAgent}`, envelope.id);
         this.metrics.duplicateSuppressed += 1;
         this.#saveState();
         return { shadow: true, status: 'duplicate_suppressed', id: envelope.id };

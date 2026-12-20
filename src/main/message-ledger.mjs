@@ -528,6 +528,17 @@ export class MessageLedger {
     }));
   }
 
+  recordDuplicateSuppressed(token, id) {
+    const sender = this.#principal(token);
+    const existing = this.getMessage(id);
+    if (!existing) throw new LedgerError('unknown_message', `mensagem desconhecida: ${id}`);
+    return this.#tx(() => this.#append('duplicate_suppressed', {
+      messageId: id, conversationId: existing.conversation_id,
+      actorAgent: sender.agentId,
+      data: { messageId: id, payloadHash: existing.payload_hash, at: this.#iso() },
+    }));
+  }
+
   listEvents(afterSeq = 0) {
     return this.db
       .prepare('SELECT * FROM events WHERE ledger_seq > ? ORDER BY ledger_seq')
