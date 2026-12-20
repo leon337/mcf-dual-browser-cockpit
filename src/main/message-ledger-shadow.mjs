@@ -46,7 +46,6 @@ const PRINCIPALS = {
   'shadow:emily': { agentId: 'emily', profileId: 'muse-emily', role: 'agent' },
   'shadow:atlas': { agentId: 'atlas', profileId: 'vision-lab-web', role: 'agent' },
   'shadow:mestre': { agentId: 'mestre', profileId: 'mestre-mcf', role: 'agent' },
-  'shadow:leandro': { agentId: 'leandro', profileId: 'leandro', role: 'leandro' },
 };
 
 export function parseMcfEnvelope(message) {
