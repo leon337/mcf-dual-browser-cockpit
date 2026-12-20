@@ -273,6 +273,11 @@ export class LedgerShadowObserver {
         this.#saveState();
         return { shadow: true, status: 'duplicate_suppressed', id: envelope.id };
       }
+      if (envelope.risk === 'T2') {
+        this.metrics.observedSends += 1;
+        this.#saveState();
+        return { shadow: true, status: 'input_required', id: envelope.id };
+      }
       this.metrics.observedSends += 1;
       this.sentAt.set(envelope.id, this.now());
       const expected = SHADOW_TRIANGLE[toAgent];
