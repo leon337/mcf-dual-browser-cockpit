@@ -58,3 +58,18 @@ accepted ≤90s, ack p95 ≤60s, deadline 120s), duplicada suprimida ao vivo,
 suspenso+wake, expirado, identidade trocada, cadeia/stateHash, payload
 ausente, PSS pico/+5min, rollback flag, auditoria independente Emily.
 Enforce/merge/push/produção seguem gate de Leandro.
+
+## Atualização 15:33 — terceiro restart e 9/9 com ressalva de latência
+Leandro autorizou direto o terceiro restart às 15:29 ("Autorizo").
+Restart 15:29:38–15:29:39, 14 painéis idênticos, dispatcher de5e711 aplicado
+(hash idêntico ao worktree), backup `.atlas-backups/shadow-20261220-restart3/`.
+PSS baseline3 1244,2 MB/14; pós 15:33:32 1205,5/14.
+Triângulo fechado 9/9 completed contando substitutos: a1, a2b, a3, m1, m2b,
+m3, e1b, e2, e3. Antigos a2/m2/e1 fechados `superseded`. Negativos: painel
+errado failed_closed, ack duplicado e ack_hash errado recusados
+`invalid_transition`. Rollback flag exercitado de novo sem restart.
+Ressalva honesta de limiar: latências de ack registradas pós-restart3
+(máx a3 95,4s; m2b 51,0s; e2 40,7s; a2b 39,6s) — a3 acima de accepted ≤90s
+e p95 acima de 60s no registro, porque o Atlas registrou por reconciliação
+depois do ack do Mestre no painel. 9/9 de estados, limiar de latência NÃO
+cumprido no registro. Enforce segue gate de Leandro com auditoria Emily.
