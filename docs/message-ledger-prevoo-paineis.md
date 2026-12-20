@@ -56,19 +56,25 @@ missão registradas: 6 (2 fechadas, 2 suspensas, 2 ativas) — registro
 histórico, não painel vivo. `stagePaneOrder` tem 13 (o painel live do
 Atlas está fora do palco) — ordem de palco, não contagem de painéis.
 
-### 18 — nenhuma fonte viva produz esse número
+### 18 — lista agregada do Atlas Live: 14 reais + 4 superfícies virtuais
 
-Verificado e **não** encontrado em: registry/`GET /v1/panes` (14),
-`runtime-state.json` do `notebook` (14), sessões de missão (6),
-perfis distintos (10), palco (13). Somas que chegam a 18 só misturando
-instâncias paradas em disco: `notebook` 14 + `principal` 2 (salvo
-2026-12-18) + uma das instâncias de teste de 2026-12-15
-(`mestre-atrio-glb-001`/`mestre-conversas-teste-001`, 2 cada) = 18;
-somando as quatro instâncias em disco dá 20. Nenhuma dessas instâncias
-está rodando (só `notebook` no `ps`). Conclusão: 18 não é contagem de
-painéis vivos de nenhuma instância; é soma entre instâncias paradas ou
-erro de relay. Como o teto de 16 é imposto no registry, 18 numa
-instância é impossível pelo código atual.
+Correção da auditoria da Emily (2026-12-20), verificada no código e ao
+vivo: `GET http://127.0.0.1:8910/api/multichat/panes` retorna **18**
+itens = os 14 painéis reais do cockpit + 4 superfícies virtuais que o
+Atlas Live acrescenta em `list_panes()` (`multichat.py:233-236`):
+
+| Virtual | Construtor | Superfície |
+|---|---|---|
+| `antigravity` | `antigravity_virtual_pane()` (`multichat.py:125`) | app/CLI fora do cockpit; só entra se não houver painel real dele |
+| `mestre` | `mestre_virtual_pane()` (`multichat.py:161`) | Vision Lab 127.0.0.1:8905; coexiste com os 2 painéis reais `mestre-mcf` |
+| `dsh` | `dsh_virtual_pane()` (`multichat.py:139`) | serviço web DSH |
+| `nim` | `nim_virtual_pane()` (`multichat.py:150`) | NIM Studio |
+
+As virtuais não são painéis do cockpit: não consomem slot, não estão
+sob o teto de 16 e não têm perfil isolado de navegador. A versão
+anterior deste documento atribuía o 18 a soma de instâncias paradas ou
+erro de relay — **errado**, retirado. As instâncias paradas em disco
+(`principal`, testes de 2026-12-15) existem, mas não explicam o 18.
 
 ## Triângulo reusa painéis existentes, zero novo
 
@@ -87,9 +93,13 @@ grep -rn 'MAX_PANES' src/ tools/ test/
 node tools/mcf-msg.mjs list
 python3 -c "import json,pathlib; d=json.loads((pathlib.Path.home()/'.config/mcf-dual-browser-cockpit/instances/notebook/runtime-state.json').read_text()); print(len(d['panes']), d['savedAt'])"
 ps -eo pid,args | grep 'instance=notebook'
+curl -s http://127.0.0.1:8910/api/multichat/panes | python3 -c "import json,sys; print(len(json.load(sys.stdin)['panes']))"
+grep -n 'virtual_pane' /home/leo/Aplicativos/atlas-live/multichat.py
 ```
 
 Live/shadow/enforce, merge, push, produção e restart seguem gate do
-Leandro. Divergência residual: origem exata do 18 relatado (soma de
-instâncias paradas vs erro de relay) só a fonte do relato confirma;
-para o enforce, a fonte da verdade é o registry da instância viva.
+Leandro. Sem divergência residual: 16 é o teto por instância, 14 são
+os painéis vivos do cockpit e 18 é a lista agregada do Atlas Live
+(14 reais + 4 virtuais). Para o enforce, a fonte da verdade de painéis
+é o registry da instância viva; superfícies virtuais precisam de
+adaptador com binding e ack próprios, fora do teto de painéis.
