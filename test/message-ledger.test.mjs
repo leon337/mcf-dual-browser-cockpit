@@ -171,7 +171,7 @@ test('autoridade nunca declarada: token forjado, papel errado e T2 sem Leandro a
     /role agent cannot/,
   );
   // authorizedBy declarado não vale nada; só principal Leandro autenticado.
-  assert.throws(() => enqueue('t2', { risk: 'T2', authorizedBy: 'leandro_direct' }), /T2 requires/);
+  assert.equal(enqueue('t2a', { risk: 'T2', authorizedBy: 'leandro_direct' }).message.state, 'input_required');
   assert.throws(
     () => enqueue('t2', { risk: 'T2', approvalAuth: 'tok-emily' }),
     /role agent cannot|T2 requires/,

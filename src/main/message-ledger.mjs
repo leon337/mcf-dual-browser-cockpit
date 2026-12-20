@@ -30,7 +30,6 @@ export const STATES = Object.freeze([
   'delivered_unacked',
   'accepted',
   'working',
-  'input_required',
   'uncertain',
   'completed',
   'refused',
