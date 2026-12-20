@@ -53,7 +53,7 @@ test('flag ligada: registra config, envio, duplicata suprimida e ack D4', () => 
     assert.equal(status.messages[0].state, 'delivered_unacked');
     const events = observer.ledger.listEvents();
     assert.ok(events.some((e) => e.event_type === 'config_recorded'
-      && e.data.config.deadlineMs === 120_000));
+      && e.data.config.deadlineMs === 600_000));
     assert.ok(!observer.exportJsonl().includes('Objetivo: teste shadow'));
 
     const message = observer.ledger.getMessage('e2e-shadow-1');
@@ -162,7 +162,7 @@ test('sweep expira in-flight vencida e despacha queued sem substituto', () => {
   const observer = new LedgerShadowObserver({ dbPath: join(dir, 'ledger.sqlite3'), flagFile, now: () => now });
   try {
     observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } });
-    now += 121_000;
+    now += 601_000;
     const m2 = MSG.replace('e2e-shadow-1', 'e2e-shadow-2');
     assert.equal(observer.observeSend({ pane: 'pane-a3662b9a4a', message: m2, result: { ok: true } }).status, 'queued');
     observer.sweep();
@@ -193,7 +193,7 @@ test('timer de sweep dispara sem consulta e replay mantem hash', async () => {
   const observer = new LedgerShadowObserver({ dbPath: join(dir, 'ledger.sqlite3'), flagFile, sweepIntervalMs: 20, now: () => now });
   try {
     observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } });
-    now += 121_000;
+    now += 601_000;
     const m2 = MSG.replace('e2e-shadow-1', 'e2e-shadow-2');
     observer.observeSend({ pane: 'pane-a3662b9a4a', message: m2, result: { ok: true } });
     await new Promise((r) => setTimeout(r, 80));

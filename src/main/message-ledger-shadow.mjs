@@ -27,7 +27,7 @@ export const SHADOW_TRIANGLE = Object.freeze({
 
 export const SHADOW_CONFIG = Object.freeze({
   mode: 'shadow',
-  deadlineMs: 120_000,
+  deadlineMs: 600_000, // operacional conclusao; aceite/p95 nos thresholds
   leaseMs: 600_000,
   backoffScheduleMs: [5_000, 15_000, 45_000],
   agentCardTtlMs: 900_000,
