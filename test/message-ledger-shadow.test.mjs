@@ -237,3 +237,17 @@ test('duplicata vira evento e metrica sobrevive a reload', () => {
     revived.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('ator divergente em duplicata falha actor_mismatch e baseline sobrevive', () => {
+  const { dir, flagFile, observer } = setup();
+  try {
+    writeFileSync(flagFile, '1');
+    observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } });
+    assert.throws(
+      () => observer.ledger.recordDuplicateSuppressed('shadow:emily', 'e2e-shadow-1'),
+      /ator nao e o remetente/);
+    observer.metrics.duplicateSuppressed = 2;
+    observer.rebuildFromEvents();
+    assert.equal(observer.metrics.duplicateSuppressed, 2);
+  } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
+});
