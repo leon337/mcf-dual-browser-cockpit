@@ -439,7 +439,16 @@ export class LedgerShadowObserver {
     if (dispatched.status === 'failed_closed') return;
     if (pending.result?.ok || pending.result?.deliveryConfirmed || pending.result?.domPresent) {
       ledger.markDeliveredUnacked('shadow:bridge', next.id);
+      const early = (this.metrics.earlyAcks || {})[next.id];
+      if (next.risk === 'T2') {
+        ledger.transition(`shadow:${next.to_agent}`, next.id, 'accepted', { ackHash: ackHash({ id: next.id, payloadHash: next.payload_hash, performative: 'accepted', fromAgent: next.from_agent, toAgent: next.to_agent }) });
+        ledger.transition(`shadow:${next.to_agent}`, next.id, 'input_required', { ackHash: ackHash({ id: next.id, payloadHash: next.payload_hash, performative: 'input_required', fromAgent: next.from_agent, toAgent: next.to_agent }) });
+      } else if (early) {
+        delete this.metrics.earlyAcks[next.id];
+        ledger.transition(`shadow:${next.to_agent}`, next.id, 'accepted', { ackHash: ackHash({ id: next.id, payloadHash: next.payload_hash, performative: 'accepted', fromAgent: next.from_agent, toAgent: next.to_agent }) });
+      }
       this.metrics.delivered.push({ id: next.id, at: this.now() });
+      this.#saveState();
     }
   }
 
@@ -452,7 +461,7 @@ export class LedgerShadowObserver {
       let id = marker.startsWith('shadow:') ? marker.slice('shadow:'.length) : null;
       if (!id) {
         const m = marker.match(/msg-[A-Za-z0-9-]+/);
-        if (m && ledger.getMessage(m[0])) id = m[0];
+        if (m) id = m[0];
       }
       if (!id && marker) {
         return { shadow: true, status: 'failed_closed', error: 'marker_sem_vinculo' };
@@ -477,7 +486,10 @@ export class LedgerShadowObserver {
       }
       const message = ledger.getMessage(id);
       if (!message || message.state !== 'delivered_unacked') {
-        return { shadow: true, ignored: 'estado-nao-entregue', id };
+        this.metrics.earlyAcks = this.metrics.earlyAcks || {};
+        this.metrics.earlyAcks[id] = { pane: entry.pane, at: this.now() };
+        this.#saveState();
+        return { shadow: true, status: 'early_ack_buffered', id };
       }
       // Leitura real detectada pela bridge: reader derivado do pane
       // observado, nao declarado pelo chamador.
