@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -9,37 +9,47 @@ import {
   ackHash,
   canonicalJson,
   payloadHash,
+  sha256Hex,
 } from '../src/main/message-ledger.mjs';
 
 const T0 = Date.parse('2026-12-20T16:00:00.000Z');
 
-function setup({ dbPath = ':memory:' } = {}) {
+// Simulated bridge authenticator: opaque token -> bound principal.
+// In production this resolution is the bridge's agent<->profile binding;
+// callers never declare actor/profile/role themselves.
+const PRINCIPALS = {
+  'tok-bridge': { agentId: 'bridge', profileId: 'bridge', role: 'bridge' },
+  'tok-emily': { agentId: 'emily', profileId: 'profile-emily', role: 'agent' },
+  'tok-atlas': { agentId: 'atlas', profileId: 'vision-lab-web', role: 'agent' },
+  'tok-atlas-wrong-profile': { agentId: 'atlas', profileId: 'perfil-errado', role: 'agent' },
+  'tok-mestre': { agentId: 'mestre', profileId: 'mestre-mcf', role: 'agent' },
+  'tok-leandro': { agentId: 'leandro', profileId: 'leandro', role: 'leandro' },
+};
+const authenticate = (token) => PRINCIPALS[token] || null;
+
+function setup({ dbPath = ':memory:', ...opts } = {}) {
   let now = T0;
-  const ledger = new MessageLedger({ dbPath, now: () => now });
-  ledger.registerAgent({ agentId: 'emily', profileId: 'profile-emily' });
-  ledger.registerAgent({ agentId: 'atlas', profileId: 'vision-lab-web' });
-  ledger.registerAgent({ agentId: 'mestre', profileId: 'mestre-mcf' });
-  ledger.openConversation({
-    id: 'conv-emily-atlas',
-    participants: ['emily', 'atlas'],
-    missionId: 'arquitetura-20261220',
+  const ledger = new MessageLedger({
+    dbPath, now: () => now, authenticate, leaseMs: 10_000, ...opts,
   });
-  ledger.openConversation({
-    id: 'conv-atlas-mestre',
-    participants: ['atlas', 'mestre'],
-    missionId: 'arquitetura-20261220',
+  ledger.registerAgent('tok-bridge', { agentId: 'emily', profileId: 'profile-emily' });
+  ledger.registerAgent('tok-bridge', { agentId: 'atlas', profileId: 'vision-lab-web' });
+  ledger.registerAgent('tok-bridge', { agentId: 'mestre', profileId: 'mestre-mcf' });
+  ledger.registerAgent('tok-bridge', { agentId: 'leandro', profileId: 'leandro' });
+  ledger.openConversation('tok-bridge', {
+    id: 'conv-emily-atlas', participants: ['emily', 'atlas'],
+  });
+  ledger.openConversation('tok-bridge', {
+    id: 'conv-atlas-mestre', participants: ['atlas', 'mestre'],
   });
   return {
     ledger,
     setNow(ms) { now = ms; },
-    enqueue(id, overrides = {}) {
-      return ledger.enqueue({
+    enqueue(id, overrides = {}, auth = 'tok-emily') {
+      return ledger.enqueue(auth, {
         id,
         conversationId: 'conv-emily-atlas',
-        fromAgent: 'emily',
-        fromProfileId: 'profile-emily',
         toAgent: 'atlas',
-        toProfileId: 'vision-lab-web',
         payload: { objetivo: 'rodada', id },
         deadline: new Date(T0 + 60_000).toISOString(),
         ...overrides,
@@ -49,172 +59,268 @@ function setup({ dbPath = ':memory:' } = {}) {
 }
 
 function deliver(ledger, id) {
-  ledger.dispatch(id, { observedProfileId: 'vision-lab-web' });
-  ledger.markDeliveredUnacked(id);
+  ledger.dispatch('tok-bridge', id, { observedProfileId: 'vision-lab-web' });
+  ledger.markDeliveredUnacked('tok-bridge', id);
 }
 
-test('hash canonizado ignora ordem de chaves e campos voláteis', () => {
-  const a = payloadHash({ b: 2, a: { d: 4, c: 3 }, ts: 'x', paneId: 'p1' });
-  const b = payloadHash({ a: { c: 3, d: 4 }, b: 2, received_at: 'y' });
-  assert.equal(a, b);
+// The recipient computes the ack hash themselves; the ledger never does.
+function ack(ledger, id, performative, auth = 'tok-atlas') {
+  const message = ledger.getMessage(id);
+  return ledger.transition(auth, id, performative, {
+    ackHash: ackHash({ id, payloadHash: message.payload_hash, performative }),
+  });
+}
+
+test('hash canonizado estrito: sem colisões por campo volátil ou valor lossy', () => {
+  assert.equal(payloadHash({ b: 2, a: 1 }), payloadHash({ a: 1, b: 2 }));
+  assert.notEqual(payloadHash({ x: 1, ts: 1 }), payloadHash({ x: 1 }));
+  assert.notEqual(payloadHash({ a: { ts: 1 } }), payloadHash({ a: {} }));
+  assert.notEqual(payloadHash({ x: 1 }), payloadHash({ x: '1' }));
+  assert.notEqual(payloadHash({ x: -0 }), payloadHash({ x: 0 }));
+  assert.throws(() => payloadHash({ x: Number.NaN }), /non-finite/);
+  assert.throws(() => payloadHash({ x: undefined }), /undefined/);
+  assert.throws(() => payloadHash({ x: new Date(0) }), /non-plain/);
   assert.equal(canonicalJson({ b: 1, a: 2 }), '{"a":2,"b":1}');
-  assert.notEqual(
-    ackHash({ id: 'm1', payloadHash: a, performative: 'accepted' }),
-    ackHash({ id: 'm1', payloadHash: a, performative: 'completed' }),
+});
+
+test('ack_hash segue a fórmula arbitrada D4 literal', () => {
+  const hash = payloadHash({ objetivo: 'x' });
+  assert.equal(
+    ackHash({ id: 'm1', payloadHash: hash, performative: 'accepted' }),
+    sha256Hex(`m1+${hash}+accepted`),
   );
 });
 
-test('idempotência: mesmo id+hash suprime, id+hash diferente quarentena', () => {
+test('autoridade nunca declarada: token forjado, papel errado e T2 sem Leandro autenticado', () => {
+  const { ledger, enqueue } = setup();
+  assert.throws(() => enqueue('m1', {}, 'tok-forjado'), /invalid auth token/);
+  assert.throws(() => enqueue('m1', {}, null), /invalid auth token/);
+  assert.throws(
+    () => ledger.registerAgent('tok-emily', { agentId: 'x', profileId: 'y' }),
+    /role agent cannot/,
+  );
+  // authorizedBy declarado não vale nada; só principal Leandro autenticado.
+  assert.throws(() => enqueue('t2', { risk: 'T2', authorizedBy: 'leandro_direct' }), /T2 requires/);
+  assert.throws(
+    () => enqueue('t2', { risk: 'T2', approvalAuth: 'tok-emily' }),
+    /role agent cannot|T2 requires/,
+  );
+  assert.equal(
+    enqueue('t2', { risk: 'T2', approvalAuth: 'tok-leandro' }).status,
+    'queued',
+  );
+  // Remetente deriva do token: emily não enfileira "como atlas".
+  const sent = enqueue('m2');
+  assert.equal(sent.message.from_agent, 'emily');
+  // Agente não despacha; bridge não dá ack semântico.
+  assert.throws(() => ledger.dispatch('tok-emily', 'm2'), /only the bridge/);
+  deliver(ledger, 'm2');
+  assert.throws(() => ack(ledger, 'm2', 'accepted', 'tok-bridge'), /ack from bridge/);
+  assert.throws(() => ack(ledger, 'm2', 'accepted', 'tok-emily'), /ack from emily/);
+  assert.throws(() => ack(ledger, 'm2', 'accepted', 'tok-atlas-wrong-profile'), /not bound/);
+  // Ack sem hash fornecido pelo destinatário é recusado.
+  assert.throws(
+    () => ledger.transition('tok-atlas', 'm2', 'accepted', {}),
+    /ack must carry/,
+  );
+  assert.equal(ledger.getMessage('m2').state, 'delivered_unacked');
+  ack(ledger, 'm2', 'accepted');
+  assert.equal(ledger.getMessage('m2').state, 'accepted');
+});
+
+test('idempotência compara o envelope inteiro, não só id+payload', () => {
   const { ledger, enqueue } = setup();
   assert.equal(enqueue('m1').status, 'queued');
   assert.equal(enqueue('m1').status, 'duplicate_suppressed');
-  const conflict = enqueue('m1', { payload: { objetivo: 'outro' } });
-  assert.equal(conflict.status, 'quarantined');
-  // Original intacto, um único registro, eventos de auditoria presentes.
-  assert.equal(ledger.getMessage('m1').state, 'queued');
-  const types = ledger.listEvents().map((e) => e.event_type);
-  assert.ok(types.includes('duplicate_suppressed'));
-  assert.ok(types.includes('message_quarantined'));
-});
-
-test('seq contíguo por conversa e conversas em paralelo', () => {
-  const { ledger, enqueue } = setup();
-  const a1 = enqueue('a1');
-  const a2 = enqueue('a2');
-  const b1 = ledger.enqueue({
-    id: 'b1',
-    conversationId: 'conv-atlas-mestre',
-    fromAgent: 'atlas',
-    fromProfileId: 'vision-lab-web',
-    toAgent: 'mestre',
-    toProfileId: 'mestre-mcf',
-    payload: { objetivo: 'paralela' },
-  });
-  assert.equal(a1.message.seq, 1);
-  assert.equal(a2.message.seq, 2);
-  assert.equal(b1.message.seq, 1);
-  // Uma em voo por conversa: a2 não despacha enquanto a1 ocupa o slot,
-  // mas a conversa paralela despacha normalmente.
-  deliver(ledger, 'a1');
-  assert.throws(() => ledger.dispatch('a2'), /in-flight/);
-  assert.equal(ledger.dispatch('b1', { observedProfileId: 'mestre-mcf' }).status, 'dispatching');
-});
-
-test('transições inválidas são recusadas', () => {
-  const { ledger, enqueue } = setup();
-  enqueue('m1');
-  assert.throws(
-    () => ledger.ack('m1', 'accepted', { actorAgent: 'atlas', actorProfileId: 'vision-lab-web' }),
-    /not a legal transition/,
-  );
-  deliver(ledger, 'm1');
-  ledger.ack('m1', 'accepted', { actorAgent: 'atlas', actorProfileId: 'vision-lab-web' });
-  ledger.ack('m1', 'completed', { actorAgent: 'atlas', actorProfileId: 'vision-lab-web' });
-  assert.throws(() => ledger.transition('m1', 'working', { actorAgent: 'atlas' }), /not a legal/);
-});
-
-test('ack semântico: perfil divergente e hash errado rejeitados sem matar a mensagem', () => {
-  const { ledger, enqueue } = setup();
-  enqueue('m1');
-  deliver(ledger, 'm1');
-  assert.throws(
-    () => ledger.ack('m1', 'accepted', { actorAgent: 'atlas', actorProfileId: 'perfil-errado' }),
-    /bound to profile/,
-  );
-  assert.throws(
-    () => ledger.transition('m1', 'accepted', {
-      actorAgent: 'atlas',
-      actorProfileId: 'vision-lab-web',
-      ackHash: 'f'.repeat(64),
-    }),
-    /ack hash/,
-  );
-  assert.throws(
-    () => ledger.ack('m1', 'accepted', { actorAgent: 'mestre', actorProfileId: 'mestre-mcf' }),
-    /ack from mestre/,
-  );
-  assert.equal(ledger.getMessage('m1').state, 'delivered_unacked');
+  // Mesmo id+payload, outra conversa: quarentena, nunca supressão.
   assert.equal(
-    ledger.listEvents().filter((e) => e.event_type === 'ack_rejected').length,
-    3,
+    enqueue('m1', { conversationId: 'conv-atlas-mestre' }).status,
+    'quarantined',
   );
-  // Ack legítimo depois das tentativas forjadas continua funcionando.
-  ledger.ack('m1', 'accepted', { actorAgent: 'atlas', actorProfileId: 'vision-lab-web' });
-  assert.equal(ledger.getMessage('m1').state, 'accepted');
-  // Bastão com o destinatário e lease visível.
-  const conv = ledger.getConversation('conv-emily-atlas');
-  assert.equal(conv.turn_holder, 'atlas');
-  assert.equal(conv.lease_expires_at, new Date(T0 + 60_000).toISOString());
+  // Mesmo id+payload, outro destinatário: quarentena.
+  assert.equal(enqueue('m1', { toAgent: 'mestre' }).status, 'quarantined');
+  // Mesmo id, payload diferente: quarentena.
+  assert.equal(enqueue('m1', { payload: { objetivo: 'outro' } }).status, 'quarantined');
+  assert.equal(ledger.getMessage('m1').state, 'queued');
+  assert.equal(ledger.getMessage('m1').conversation_id, 'conv-emily-atlas');
 });
 
-test('endereçamento: perfil observado divergente no dispatch falha fechado', () => {
+test('payload nunca persistido nem exportado', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mcf-ledger-'));
+  const dbPath = join(dir, 'ledger.sqlite3');
+  try {
+    const { ledger, enqueue } = setup({ dbPath });
+    enqueue('m1', { payload: { segredo: 'NAO-PERSISTIR-12345' }, payloadRef: 'ref-externa-1' });
+    const exported = ledger.exportJsonl();
+    assert.ok(!exported.includes('NAO-PERSISTIR-12345'));
+    assert.ok(exported.includes('ref-externa-1'));
+    ledger.close();
+    for (const file of readdirSync(dir)) {
+      const bytes = readFileSync(join(dir, file));
+      assert.ok(!bytes.includes('NAO-PERSISTIR-12345'), `payload vazou em ${file}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('events com cadeia de hashes detecta adulteração; state hash reproduzível', () => {
   const { ledger, enqueue } = setup();
   enqueue('m1');
-  const result = ledger.dispatch('m1', { observedProfileId: 'perfil-de-outro' });
-  assert.equal(result.status, 'failed_closed');
-  assert.equal(ledger.getMessage('m1').state, 'failed_closed');
-  // Enqueue com binding errado nem entra.
-  assert.throws(() => enqueue('m2', { fromProfileId: 'x' }), /bound to profile/);
-  assert.equal(ledger.getMessage('m2'), null);
+  deliver(ledger, 'm1');
+  ack(ledger, 'm1', 'accepted');
+  assert.equal(ledger.verifyChain().ok, true);
+  const hashBefore = ledger.stateHash();
+  const rebuilt = ledger.rebuildProjections();
+  assert.equal(rebuilt.stateHash, hashBefore);
+  // Adultera um evento direto no banco: a cadeia quebra no seq adulterado.
+  ledger.db.prepare("UPDATE events SET actor_agent = 'mallory' WHERE ledger_seq = 2").run();
+  const verdict = ledger.verifyChain();
+  assert.equal(verdict.ok, false);
+  assert.equal(verdict.atSeq, 2);
 });
 
-test('expiração pré-ack expira; lease pós-ack vira uncertain sem transferir turno', () => {
+test('prazo imposto: enqueue vencido, dispatch vencido e ack tardio expired_ack', () => {
   const { ledger, enqueue, setNow } = setup();
-  enqueue('pre');
-  enqueue('post');
-  deliver(ledger, 'post');
-  // 'pre' continua queued atrás do slot; expira pelo deadline.
-  ledger.ack('post', 'accepted', { actorAgent: 'atlas', actorProfileId: 'vision-lab-web' });
-  setNow(T0 + 61_000);
-  const swept = ledger.sweepDeadlines();
-  assert.deepEqual(
-    swept.sort((x, y) => x.id.localeCompare(y.id)),
-    [
-      { id: 'post', toState: 'uncertain' },
-      { id: 'pre', toState: 'expired' },
-    ],
+  assert.throws(
+    () => enqueue('tarde', { deadline: new Date(T0 - 1).toISOString() }),
+    /already passed/,
   );
-  assert.equal(ledger.getConversation('conv-emily-atlas').turn_holder, 'atlas');
-  assert.ok(ledger.listEvents().some((e) => e.event_type === 'lease_expired_alert'));
+  enqueue('m1');
+  deliver(ledger, 'm1');
+  setNow(T0 + 61_000);
+  assert.throws(() => ack(ledger, 'm1', 'accepted'), /expired_ack|after deadline/);
+  assert.equal(ledger.getMessage('m1').state, 'expired');
+  assert.ok(ledger.listEvents().some((e) => e.event_type === 'expired_ack'));
+
+  const second = setup();
+  second.enqueue('m2');
+  second.setNow(T0 + 61_000);
+  assert.throws(() => second.ledger.dispatch('tok-bridge', 'm2'), /expired before dispatch/);
+  assert.equal(second.ledger.getMessage('m2').state, 'expired');
 });
 
-test('cancelamento pré-ack pelo remetente; pós-ack só o destinatário', () => {
-  const { ledger, enqueue } = setup();
-  enqueue('pre');
-  assert.throws(
-    () => ledger.transition('pre', 'cancelled', { actorAgent: 'atlas' }),
-    /pre-ack cancellation/,
-  );
-  ledger.transition('pre', 'cancelled', { actorAgent: 'emily' });
-  assert.equal(ledger.getMessage('pre').state, 'cancelled');
+test('tentativas com teto e backoff', () => {
+  const { ledger, enqueue, setNow } = setup({ maxAttempts: 2, backoffBaseMs: 1_000 });
+  enqueue('m1');
+  ledger.dispatch('tok-bridge', 'm1', { observedProfileId: 'vision-lab-web' });
+  const requeued = ledger.reconcile('tok-bridge', 'm1', 'not_found');
+  assert.equal(requeued.status, 'queued');
+  assert.equal(requeued.message.attempts, 1);
+  assert.throws(() => ledger.dispatch('tok-bridge', 'm1'), /retry_backoff|not before/);
+  setNow(T0 + 1_001);
+  ledger.dispatch('tok-bridge', 'm1', { observedProfileId: 'vision-lab-web' });
+  const exhausted = ledger.reconcile('tok-bridge', 'm1', 'not_found');
+  assert.equal(exhausted.status, 'failed_closed');
+  assert.equal(exhausted.message.attempts, 2);
+});
 
-  enqueue('post');
-  deliver(ledger, 'post');
-  ledger.ack('post', 'accepted', { actorAgent: 'atlas', actorProfileId: 'vision-lab-web' });
-  assert.throws(
-    () => ledger.transition('post', 'cancelled', { actorAgent: 'emily' }),
-    /post-ack cancellation/,
-  );
-  ledger.transition('post', 'cancelled', { actorAgent: 'atlas' });
-  assert.equal(ledger.getMessage('post').state, 'cancelled');
+test('lease do bastão distinto do deadline, renova em working, expira para uncertain', () => {
+  const { ledger, enqueue, setNow } = setup();
+  enqueue('m1'); // deadline T0+60s, leaseMs 10s
+  deliver(ledger, 'm1');
+  ack(ledger, 'm1', 'accepted');
+  let conv = ledger.getConversation('conv-emily-atlas');
+  assert.equal(conv.turn_holder, 'atlas');
+  assert.equal(conv.lease_expires_at, new Date(T0 + 10_000).toISOString());
+  setNow(T0 + 5_000);
+  ack(ledger, 'm1', 'working');
+  conv = ledger.getConversation('conv-emily-atlas');
+  assert.equal(conv.lease_expires_at, new Date(T0 + 15_000).toISOString());
+  // Sweep antes do lease renovado: nada acontece, mesmo passado o lease inicial.
+  setNow(T0 + 11_000);
+  assert.deepEqual(ledger.sweepDeadlines('tok-bridge'), []);
+  setNow(T0 + 16_000);
+  assert.deepEqual(ledger.sweepDeadlines('tok-bridge'), [{ id: 'm1', toState: 'uncertain' }]);
+  assert.equal(ledger.getConversation('conv-emily-atlas').turn_holder, 'atlas');
+});
+
+test('input_required devolve o bastão ao remetente; working devolve ao destinatário', () => {
+  const { ledger, enqueue } = setup();
+  enqueue('m1');
+  deliver(ledger, 'm1');
+  ack(ledger, 'm1', 'accepted');
+  ack(ledger, 'm1', 'input_required');
+  assert.equal(ledger.getConversation('conv-emily-atlas').turn_holder, 'emily');
+  ack(ledger, 'm1', 'working');
+  assert.equal(ledger.getConversation('conv-emily-atlas').turn_holder, 'atlas');
+  ack(ledger, 'm1', 'completed');
   assert.equal(ledger.getConversation('conv-emily-atlas').turn_holder, null);
 });
 
-test('restart simulado: reabrir o SQLite preserva estado e reconcilia', () => {
+test('seq contíguo, uma em voo por conversa, conversas em paralelo', () => {
+  const { ledger, enqueue } = setup();
+  assert.equal(enqueue('a1').message.seq, 1);
+  assert.equal(enqueue('a2').message.seq, 2);
+  const b1 = ledger.enqueue('tok-atlas', {
+    id: 'b1', conversationId: 'conv-atlas-mestre', toAgent: 'mestre',
+    payload: { objetivo: 'paralela' },
+  });
+  assert.equal(b1.message.seq, 1);
+  deliver(ledger, 'a1');
+  assert.throws(() => ledger.dispatch('tok-bridge', 'a2'), /in-flight/);
+  assert.equal(
+    ledger.dispatch('tok-bridge', 'b1', { observedProfileId: 'mestre-mcf' }).status,
+    'dispatching',
+  );
+});
+
+test('transições inválidas, perfil observado divergente e cancelamentos', () => {
+  const { ledger, enqueue } = setup();
+  enqueue('m1');
+  assert.throws(() => ack(ledger, 'm1', 'accepted'), /not a legal transition/);
+  assert.equal(
+    ledger.dispatch('tok-bridge', 'm1', { observedProfileId: 'perfil-de-outro' }).status,
+    'failed_closed',
+  );
+
+  enqueue('pre');
+  assert.throws(
+    () => ledger.transition('tok-atlas', 'pre', 'cancelled'),
+    /pre-ack cancellation/,
+  );
+  ledger.transition('tok-emily', 'pre', 'cancelled');
+
+  enqueue('post');
+  deliver(ledger, 'post');
+  ack(ledger, 'post', 'accepted');
+  assert.throws(
+    () => ledger.transition('tok-emily', 'post', 'cancelled'),
+    /post-ack cancellation/,
+  );
+  ledger.transition('tok-atlas', 'post', 'cancelled');
+  assert.equal(ledger.getMessage('post').state, 'cancelled');
+});
+
+test('expiração pré-ack pelo sweep; superseded; fechamento com pendência recusado', () => {
+  const { ledger, enqueue, setNow } = setup();
+  enqueue('old');
+  enqueue('new', { supersedes: 'old' });
+  assert.equal(ledger.getMessage('old').state, 'superseded');
+  assert.throws(() => ledger.closeConversation('tok-bridge', 'conv-emily-atlas'), /non-terminal/);
+  setNow(T0 + 61_000);
+  assert.deepEqual(ledger.sweepDeadlines('tok-bridge'), [{ id: 'new', toState: 'expired' }]);
+  ledger.closeConversation('tok-bridge', 'conv-emily-atlas');
+  assert.equal(ledger.getConversation('conv-emily-atlas').state, 'closed');
+});
+
+test('restart simulado preserva estado, cadeia e reconcilia', () => {
   const dir = mkdtempSync(join(tmpdir(), 'mcf-ledger-'));
   const dbPath = join(dir, 'ledger.sqlite3');
   try {
     const first = setup({ dbPath });
     first.enqueue('m1');
-    first.ledger.dispatch('m1', { observedProfileId: 'vision-lab-web' });
+    first.ledger.dispatch('tok-bridge', 'm1', { observedProfileId: 'vision-lab-web' });
     first.ledger.close();
 
-    // "Restart do dispatcher": nova instância sobre o mesmo arquivo.
-    const ledger = new MessageLedger({ dbPath, now: () => T0 + 5_000 });
+    const ledger = new MessageLedger({
+      dbPath, now: () => T0 + 5_000, authenticate, leaseMs: 10_000,
+    });
     assert.equal(ledger.getMessage('m1').state, 'dispatching');
-    // Inspeção do painel achou a bolha: volta a delivered_unacked, sem duplicar.
-    assert.equal(ledger.reconcile('m1', 'found_in_pane').status, 'delivered_unacked');
-    ledger.ack('m1', 'accepted', { actorAgent: 'atlas', actorProfileId: 'vision-lab-web' });
+    assert.equal(ledger.verifyChain().ok, true);
+    assert.equal(ledger.reconcile('tok-bridge', 'm1', 'ambiguous').status, 'uncertain');
+    assert.equal(ledger.reconcile('tok-bridge', 'm1', 'found_in_pane').status, 'delivered_unacked');
+    ack(ledger, 'm1', 'accepted');
     assert.equal(ledger.getMessage('m1').state, 'accepted');
     ledger.close();
   } finally {
@@ -222,54 +328,28 @@ test('restart simulado: reabrir o SQLite preserva estado e reconcilia', () => {
   }
 });
 
-test('reconciliação not_found reenfileira mesmo id contando tentativa; ambiguous fica uncertain', () => {
-  const { ledger, enqueue } = setup();
-  enqueue('m1');
-  ledger.dispatch('m1', { observedProfileId: 'vision-lab-web' });
-  assert.equal(ledger.reconcile('m1', 'ambiguous').status, 'uncertain');
-  const requeued = ledger.reconcile('m1', 'not_found');
-  assert.equal(requeued.status, 'queued');
-  assert.equal(requeued.message.attempts, 1);
-  assert.equal(requeued.message.seq, 1);
-});
-
-test('reconstrução só pelos events reproduz as projeções', () => {
-  const { ledger, enqueue } = setup();
-  enqueue('m1');
-  enqueue('m2');
-  enqueue('m1'); // duplicate_suppressed (auditoria)
-  deliver(ledger, 'm1');
-  ledger.ack('m1', 'accepted', { actorAgent: 'atlas', actorProfileId: 'vision-lab-web' });
-  ledger.ack('m1', 'working', { actorAgent: 'atlas', actorProfileId: 'vision-lab-web' });
-  const before = ledger.snapshotProjections();
-  const { eventsReplayed } = ledger.rebuildProjections();
-  assert.ok(eventsReplayed > 0);
-  assert.deepEqual(ledger.snapshotProjections(), before);
-  // Export JSONL de auditoria: uma linha por evento, seq monotônico.
-  const lines = ledger.exportJsonl().split('\n').map((l) => JSON.parse(l));
-  assert.equal(lines.length, eventsReplayed);
-  assert.deepEqual(
-    lines.map((l) => l.ledger_seq),
-    lines.map((_, i) => i + 1),
-  );
-});
-
-test('T2 exige Leandro direto; superseded pré-ack; input_required não-terminal', () => {
-  const { ledger, enqueue } = setup();
-  assert.throws(() => enqueue('t2', { risk: 'T2' }), /T2 requires/);
-  assert.equal(enqueue('t2', { risk: 'T2', authorizedBy: 'leandro_direct' }).status, 'queued');
-  ledger.transition('t2', 'cancelled', { actorAgent: 'emily' });
-
-  enqueue('old');
-  enqueue('new', { supersedes: 'old' });
-  assert.equal(ledger.getMessage('old').state, 'superseded');
-
-  deliver(ledger, 'new');
-  ledger.ack('new', 'accepted', { actorAgent: 'atlas', actorProfileId: 'vision-lab-web' });
-  ledger.ack('new', 'input_required', { actorAgent: 'atlas', actorProfileId: 'vision-lab-web' });
-  assert.throws(() => ledger.closeConversation('conv-emily-atlas'), /non-terminal/);
-  ledger.ack('new', 'working', { actorAgent: 'atlas', actorProfileId: 'vision-lab-web' });
-  ledger.ack('new', 'completed', { actorAgent: 'atlas', actorProfileId: 'vision-lab-web' });
-  ledger.closeConversation('conv-emily-atlas', { actorAgent: 'emily' });
-  assert.equal(ledger.getConversation('conv-emily-atlas').state, 'closed');
+test('concorrência: duas instâncias no mesmo arquivo, seq íntegro, sem database is locked', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mcf-ledger-'));
+  const dbPath = join(dir, 'ledger.sqlite3');
+  try {
+    const first = setup({ dbPath });
+    const second = new MessageLedger({
+      dbPath, now: () => T0, authenticate, leaseMs: 10_000,
+    });
+    const busy = second.db.prepare('PRAGMA busy_timeout').get();
+    assert.ok(Number(Object.values(busy)[0]) >= 1_000);
+    for (let i = 1; i <= 10; i += 1) {
+      const writer = i % 2 ? first.ledger : second;
+      const result = writer.enqueue('tok-emily', {
+        id: `c${i}`, conversationId: 'conv-emily-atlas', toAgent: 'atlas',
+        payload: { i }, deadline: new Date(T0 + 60_000).toISOString(),
+      });
+      assert.equal(result.message.seq, i);
+    }
+    assert.equal(second.verifyChain().ok, true);
+    first.ledger.close();
+    second.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
