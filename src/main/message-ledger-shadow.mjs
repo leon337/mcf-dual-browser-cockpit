@@ -195,6 +195,17 @@ export class LedgerShadowObserver {
       }
       this.ledger.recordConfig('shadow:bridge', { ...SHADOW_CONFIG });
       this.initialized = true;
+      this.lastCardRenewal = this.now();
+    } else if (this.now() - (this.lastCardRenewal || 0) > SHADOW_CONFIG.agentCardTtlMs / 2) {
+      // Renovacao fail-closed: sem card valido nao ha enqueue/ack.
+      for (const [agentId, { profileId }] of Object.entries(SHADOW_TRIANGLE)) {
+        this.ledger.registerAgent('shadow:bridge', {
+          agentId, profileId, cardVersion: '1.0',
+          capabilities: ['ack-semantico', 'shadow-e2e'],
+          cardTtlMs: SHADOW_CONFIG.agentCardTtlMs,
+        });
+      }
+      this.lastCardRenewal = this.now();
     }
     return this.ledger;
   }

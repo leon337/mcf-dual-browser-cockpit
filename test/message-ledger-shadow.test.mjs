@@ -206,3 +206,18 @@ test('timer de sweep dispara sem consulta e replay mantem hash', async () => {
     assert.ok(observer.metrics.delivered.length >= 2);
   } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('agent card vencido renova e enqueue volta a funcionar', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mcf-shadow-card-'));
+  const flagFile = join(dir, 'shadow.enabled'); writeFileSync(flagFile, '1');
+  let now = Date.now();
+  const observer = new LedgerShadowObserver({ dbPath: join(dir, 'ledger.sqlite3'), flagFile, now: () => now });
+  try {
+    observer.observeSend({ pane: 'pane-a3662b9a4a', message: MSG, result: { ok: true } });
+    now += 16 * 60_000;
+    const m2 = MSG.replace('e2e-shadow-1', 'e2e-shadow-card');
+    const r = observer.observeSend({ pane: 'pane-a3662b9a4a', message: m2, result: { ok: true } });
+    assert.notEqual(r.error, 'agent_card_expired');
+    assert.ok(observer.ledger.getMessage('e2e-shadow-card'));
+  } finally { observer.close(); rmSync(dir, { recursive: true, force: true }); }
+});
