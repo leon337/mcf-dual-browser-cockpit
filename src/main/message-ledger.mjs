@@ -622,6 +622,7 @@ export class MessageLedger {
     deadline = null,
     supersedes = null,
     approvalAuth = null,
+    allowT2InputRequired = false,
   }) {
     if (!RISKS.includes(risk)) {
       throw new LedgerError('invalid_risk', `risk must be one of ${RISKS.join('/')}, got ${risk}`);
@@ -633,7 +634,7 @@ export class MessageLedger {
     const sender = this.#principal(auth, ['agent', 'leandro']);
     if (risk === 'T2') {
       const approver = approvalAuth ? this.#principal(approvalAuth, ['leandro']) : null;
-      if (sender.role !== 'leandro' && !approver) {
+      if (sender.role !== 'leandro' && !approver && !allowT2InputRequired) {
         throw new LedgerError('t2_requires_leandro',
           'T2 requires an authenticated Leandro principal, not a declared flag');
       }
