@@ -20,6 +20,80 @@ const PATRICIA = loadManifest('../../agents/patricia.json');
 const RAFAEL = loadManifest('../../agents/rafael.json');
 const RENATO = loadManifest('../../agents/renato.json');
 const EDUARDO = loadManifest('../../agents/eduardo.json');
+// Representação digital do Leandro (missão MCF #668): manifesto carregado no
+// registro, mas fora dos bindings chat/workspace — ela não ocupa pane de agente
+// e não substitui a autoridade final do Leandro Carlos humano.
+const LEANDRO = loadManifest('../../agents/leandro.json');
+
+const AGENT_MANIFESTS = Object.freeze([
+  EMILY, SOFIA, PATRICIA, RAFAEL, RENATO, EDUARDO, LEANDRO,
+]);
+
+export function agentManifestForId(agentId) {
+  const needle = normalizeAgentKey(agentId);
+  const manifest = AGENT_MANIFESTS.find(
+    candidate => normalizeAgentKey(candidate.agentId) === needle
+      || normalizeAgentKey(candidate.canonicalName) === needle,
+  );
+  if (!manifest) throw new Error('unknown_canonical_agent');
+  return manifest;
+}
+
+export function representationManifest() {
+  return LEANDRO;
+}
+
+// Digest ao vivo do contrato (missão MCF #668): calcula o sha256 do arquivo do
+// contrato no momento da verificação e compara com o digest registrado no
+// manifesto. Qualquer divergência — digest ausente/inválido, arquivo ilegível
+// ou conteúdo alterado — falha fechado (fail-closed), nunca "passa" por omissão.
+export function verifyLiveContractDigest(binding, { readContract } = {}) {
+  const expected = String(binding?.contractDigest || '');
+  if (!binding?.sourcePolicy?.liveDigestRequired
+      || !binding?.sourcePolicy?.failClosedOnMismatch
+      || !/^[a-f0-9]{64}$/.test(expected)
+      || !binding?.contractRef) {
+    throw new Error('contract_digest_mismatch');
+  }
+  let content;
+  try {
+    content = readContract
+      ? readContract(binding)
+      : readFileSync(new URL('../../' + binding.contractRef, import.meta.url));
+  } catch {
+    throw new Error('contract_digest_mismatch');
+  }
+  const bytes = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+  const liveDigest = createHash('sha256').update(bytes).digest('hex');
+  if (liveDigest !== expected) throw new Error('contract_digest_mismatch');
+  return Object.freeze({
+    ...binding,
+    contractDigest: liveDigest,
+    liveDigestVerified: true,
+  });
+}
+
+// Binding de painel da representação (missão MCF #668): só vincula pelo
+// profileId real de um painel cujo agentId seja o da representação. Label de
+// painel nunca prova identidade. Sem painel real, o estado honesto é
+// pending_panel — pane não se inventa.
+export function bindRepresentationPane(binding, panes) {
+  const needle = normalizeAgentKey(binding?.agentId);
+  const match = (Array.isArray(panes) ? panes : []).find(pane => pane?.profileId
+    && normalizeAgentKey(pane.agentId ?? pane.agent) === needle);
+  if (!match) {
+    return Object.freeze({
+      status: 'pending_panel',
+      profileId: null,
+      mechanism: 'profileId',
+    });
+  }
+  return Object.freeze({
+    status: 'bound',
+    profileId: String(match.profileId),
+    mechanism: 'profileId',
+  });
+}
 
 export const DEFAULT_AGENT_PROFILE = 'audit-architecture';
 
