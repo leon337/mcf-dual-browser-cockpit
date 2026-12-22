@@ -892,6 +892,15 @@ export class LocalAgentBridge {
       lastActivityAt: this.paneLastActivityAt.get(pane) ?? null,
       probe: mode => wc.executeJavaScript(buildWakeBeforeSendProbe(mode), true),
       click: async (probeState) => {
+        // #50: painel "Inativo" (document.hasFocus()===false) nao acorda
+        // com clique sintetico sozinho: foco do webContents antes do
+        // clique, sem trazer ao palco e sem mainWindow.focus().
+        let documentFocusAttempted = false;
+        if (probeState?.documentHasFocus === false
+          && typeof wc.focus === 'function') {
+          wc.focus();
+          documentFocusAttempted = true;
+        }
         const rect = probeState?.composerRect;
         const viewport = probeState?.viewport;
         if (typeof wc.sendInputEvent === 'function'
@@ -903,11 +912,11 @@ export class LocalAgentBridge {
           wc.sendInputEvent({ type: 'mouseMove', x, y });
           wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
           wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
-          return { method: 'sendInputEvent' };
+          return { method: 'sendInputEvent', documentFocusAttempted };
         }
         const dom = await wc.executeJavaScript(buildWakeDomClickProbe(), true)
           .catch(() => null);
-        return { method: dom?.ok ? 'dom' : 'none' };
+        return { method: dom?.ok ? 'dom' : 'none', documentFocusAttempted };
       },
     });
     if (wake?.ok) this.paneLastActivityAt.set(pane, Date.now());
