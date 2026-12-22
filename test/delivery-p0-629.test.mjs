@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import { LocalAgentBridge } from '../src/main/bridge.mjs';
 import { normalizePaneTarget } from '../src/main/bridge-http.mjs';
-import { buildMissionEnvelope, validateSender } from '../src/main/mission-sessions.mjs';
+import { buildMissionEnvelope, profileForAgent, validateSender } from '../src/main/mission-sessions.mjs';
 import { parseArgs } from '../tools/mcf-msg.mjs';
 
 // P0 #629: domPresent != deliveryConfirmed != accepted. Relay de missao
@@ -120,6 +120,12 @@ test('P0: --from validated, envelope carries ack marker', () => {
   assert.equal(validateSender('Emily').ok, true);
   assert.equal(validateSender('Leandro').ok, true);
   assert.equal(validateSender('Qualquer Um').ok, false);
+  // #674: Max (OpenClaw, sem painel) e remetente externo registrado,
+  // nunca destinatario com perfil/painel de missao.
+  assert.deepEqual(validateSender('Max'), { ok: true, sender: 'Max', agentId: 'max' });
+  assert.deepEqual(validateSender('max'), { ok: true, sender: 'Max', agentId: 'max' });
+  assert.equal(profileForAgent('max'), null);
+  assert.equal(parseArgs(['emily', 'oi', '--from', 'Max']).flags.from, 'Max');
   assert.throws(() => parseArgs(['emily', 'oi', '--mission', '629', '--from', 'Fulano']),
     /--from inválido/);
   const parsed = parseArgs(['emily', 'oi', '--mission', '629', '--from', 'atlas']);
