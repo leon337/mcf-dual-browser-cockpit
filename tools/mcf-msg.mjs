@@ -22,6 +22,7 @@
 // conector MCP) e MESTRE (Vision Lab) enviarem/receberem sem tocar na
 // GUI do Leandro: o envio é em segundo plano e a leitura é só DOM.
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -66,12 +67,41 @@ export function parseArgs(argv) {
     }
     flags.from = sender.sender;
   }
+  if (flags.from === 'Max') verifyMaxWake(positional[1]);
   if (flags.mission != null) {
     const missionId = normalizeMissionId(flags.mission);
     if (!missionId) throw new Error(`missão inválida: ${flags.mission} (use --mission N)`);
     flags.mission = missionId;
   }
   return { positional, flags };
+}
+
+
+// Sender Max derivado de credencial (missao #674, Emily 2026-12-22): wake
+// --from Max so sai com assinatura HMAC-SHA256 valida da credencial propria
+// do relay (~/.config/mcf-rede-social/relay-token, 600). Sig ausente/invalida
+// ou credencial ausente = fail-closed, nada e entregue. Sender forjado barrado.
+export function verifyMaxWake(message) {
+  const head = String(message ?? '').split('\n')[0];
+  const field = (name) => head.match(new RegExp(`(?:^| )${name}=([^ ]+)`))?.[1];
+  const id = field('id'); const para = field('para');
+  const conversa = field('conversa'); const respondeA = field('responde-a');
+  const sig = field('sig');
+  let credential = null;
+  try {
+    credential = fs.readFileSync(
+      path.join(os.homedir(), '.config/mcf-rede-social/relay-token'), 'utf8').trim() || null;
+  } catch { credential = null; }
+  if (!credential || !id || !para || !conversa || !respondeA || !sig) {
+    throw new Error('--from Max barrado: wake sem assinatura/credencial do relay (fail-closed)');
+  }
+  const expected = crypto.createHmac('sha256', credential)
+    .update(`${id}|max|${para}|${conversa}|${respondeA}`).digest('hex');
+  if (sig.length !== expected.length
+      || !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig))) {
+    throw new Error('--from Max barrado: assinatura invalida (sender forjado)');
+  }
+  return true;
 }
 
 export function ambiguousPaneMessage(result) {
