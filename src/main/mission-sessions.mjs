@@ -60,7 +60,7 @@ export const AGENT_PROFILES = Object.freeze({
 const AGENT_DISPLAY = Object.freeze({
   atlas: 'Atlas', sofia: 'Sofia', emily: 'Emily', mestre: 'MESTRE',
   leo: 'Léo', leonardo: 'Leonardo', carlos: 'Carlos', rafael: 'Rafael',
-  renato: 'Renato', chatgpt: 'ChatGPT', gemini: 'Gemini',
+  renato: 'Renato', chatgpt: 'ChatGPT', gemini: 'Gemini', max: 'Max',
 });
 
 const CORE_PANE_IDS = Object.freeze(['chat', 'workspace']);
@@ -583,8 +583,14 @@ export function resolveAgentPane({ panes = [], target, missionId = null } = {}) 
  * Idempotente: mensagem que ja carrega o cabecalho da mesma missao
  * nao ganha um segundo cabecalho.
  */
+// Remetentes externos registrados (#674): agente sem painel/perfil no
+// cockpit (Max/OpenClaw, relay que acorda paineis via mcf-msg) pode ser
+// remetente declarado e validado (--from Max), nunca destinatario:
+// fora de AGENT_PROFILES, profileForAgent('max') segue null e nenhum
+// painel de missao e aberto para ele. Identidade segue nao-texto-livre.
+export const EXTERNAL_SENDERS = Object.freeze(['max']);
 const KNOWN_SENDERS = Object.freeze([
-  ...Object.keys(AGENT_PROFILES), 'leandro',
+  ...Object.keys(AGENT_PROFILES), ...EXTERNAL_SENDERS, 'leandro',
 ]);
 /** Remetente valido: agente conhecido ou Leandro; nunca texto livre. */
 export function validateSender(from) {
