@@ -126,13 +126,7 @@ function normalizePaneTarget(value) {
   const key = typeof value === 'string' ? value.trim().toLowerCase() : '';
   if (['chat', 'emilly', 'emily'].includes(key)) return 'chat';
   if (['workspace', 'sophia', 'sofia'].includes(key)) return 'workspace';
-  return /^[a-z0-9][a-z0-9-]{0,47}$/.test(key) ? key : null;
-}
-
-function providerDomPane(provider, fallbackPane = 'chat') {
-  return provider === 'gemini' ? 'workspace'
-    : provider === 'chatgpt' ? 'chat'
-      : fallbackPane;
+  return null;
 }
 
 function messageInput(body) {
@@ -233,8 +227,6 @@ export class LocalAgentBridge {
   constructor({
     getWorkspaceWebContents,
     getPaneWebContents = null,
-    getPaneProvider = null,
-    listPanes = null,
     captureDir,
     instanceId = 'principal',
     agentProfile = null,
@@ -261,8 +253,6 @@ export class LocalAgentBridge {
     this.getPaneWebContents = typeof getPaneWebContents === 'function'
       ? getPaneWebContents
       : (pane) => pane === 'workspace' ? this.getWorkspaceWebContents?.() : null;
-    this.getPaneProvider = typeof getPaneProvider === 'function' ? getPaneProvider : null;
-    this.listPanes = typeof listPanes === 'function' ? listPanes : null;
     this.captureDir = captureDir;
     this.instanceId = instanceId;
     this.agentProfile = agentProfile;
@@ -333,20 +323,9 @@ export class LocalAgentBridge {
     const [rawAgents, rawMissions, rawReceipts] = await Promise.all([
       read(this.getAgentIdentities), read(this.listAgentMissions), read(this.listAgentReceipts),
     ]);
-    const paneInventory = typeof this.listPanes === 'function'
-      ? this.listPanes()
-      : ['chat', 'workspace'].map(pane => ({ id: pane, pane, provider: pane === 'workspace' ? 'gemini' : 'chatgpt' }));
-    const panes = paneInventory.map((entry) => {
-      const pane = String(entry?.id || entry?.pane || '');
+    const panes = ['chat', 'workspace'].map((pane) => {
       const wc = this.getPaneWebContents?.(pane);
-      const metadata = {
-        pane,
-        id: pane,
-        provider: entry?.provider || this.getPaneProvider?.(pane) || null,
-        profileId: entry?.profileId || null,
-        label: entry?.label || null,
-      };
-      if (!wc || wc.isDestroyed?.()) return { ...metadata, available: false, url: null, title: null, loading: false };
+      if (!wc || wc.isDestroyed?.()) return { pane, available: false, url: null, title: null, loading: false };
       let url = null;
       try {
         const parsed = new URL(wc.getURL());
@@ -355,7 +334,7 @@ export class LocalAgentBridge {
           url = parsed.href.slice(0, 500);
         }
       } catch {}
-      return { ...metadata, available: true, url, title: String(wc.getTitle?.() || '').slice(0, 240), loading: Boolean(wc.isLoading?.()) };
+      return { pane, available: true, url, title: String(wc.getTitle?.() || '').slice(0, 240), loading: Boolean(wc.isLoading?.()) };
     });
     const agents = rawAgents.map((a) => ({
       agentId: String(a?.agentId || a?.canonicalName || 'unknown').slice(0, 100),
@@ -492,11 +471,6 @@ export class LocalAgentBridge {
   #paneWebContents(target) {
     const pane = normalizePaneTarget(target);
     if (!pane) return { pane: null, wc: null };
-    const inventory = typeof this.listPanes === 'function' ? this.listPanes() : null;
-    const known = Array.isArray(inventory)
-      ? inventory.some(entry => (entry?.id || entry?.pane) === pane)
-      : ['chat', 'workspace'].includes(pane);
-    if (!known) return { pane: null, wc: null };
     const wc = this.getPaneWebContents?.(pane) ?? null;
     if (!wc || wc.isDestroyed?.()) return { pane, wc: null };
     return { pane, wc };
@@ -506,10 +480,9 @@ export class LocalAgentBridge {
     const requested = value == null || value === '' ? 'workspace' : value;
     const pane = normalizePaneTarget(requested);
     if (!pane) return { ok: false, status: 400, error: 'valid_pane_required' };
-    const resolved = this.#paneWebContents(pane);
-    if (!resolved.pane) return { ok: false, status: 400, error: 'valid_pane_required' };
-    if (!resolved.wc) return { ok: false, status: 503, error: 'pane_unavailable', pane };
-    return { ok: true, pane: resolved.pane, wc: resolved.wc };
+    const { wc } = this.#paneWebContents(pane);
+    if (!wc) return { ok: false, status: 503, error: 'pane_unavailable', pane };
+    return { ok: true, pane, wc };
   }
 
   async sendMessage(target, message) {
@@ -528,8 +501,7 @@ export class LocalAgentBridge {
     const sample = await wc.executeJavaScript(
       `(${sampleGenerationDOM.toString()})(document)`, true
     ).catch(() => null);
-    const domPane = providerDomPane(this.getPaneProvider?.(pane), pane === 'workspace' ? 'workspace' : 'chat');
-    if (!sample?.url || !sample.url.startsWith(domPane === 'workspace'
+    if (!sample?.url || !sample.url.startsWith(pane === 'workspace'
       ? 'https://gemini.google.com/' : 'https://chatgpt.com/')) {
       return { ok: false, error: 'generation_snapshot_unavailable', pane };
     }
@@ -603,7 +575,6 @@ export class LocalAgentBridge {
       const observe = ${observeUserTurns.toString()};
       const verify = ${verifyUserTurnDelivery.toString()};
       const pane = ${JSON.stringify(pane)};
-      const domPane = ${JSON.stringify(providerDomPane(this.getPaneProvider?.(pane), pane === 'workspace' ? 'workspace' : 'chat'))};
       const baseline = ${JSON.stringify(pending.baseline)};
       const expectedMessage = ${JSON.stringify(pending.message)};
       const composer = document.querySelector('#prompt-textarea')
@@ -611,7 +582,7 @@ export class LocalAgentBridge {
         || document.querySelector('[contenteditable="true"]');
       const composerCleared = !composer || !String(composer.innerText || composer.value || '').trim();
       return verify({
-        pane: domPane, baseline, observation: observe(document, domPane),
+        pane, baseline, observation: observe(document, pane),
         expectedMessage, composerCleared, url: location.href,
       });
     })()`, true).catch(() => null);
@@ -844,10 +815,8 @@ export class LocalAgentBridge {
       };
     }
 
-    const provider = this.getPaneProvider?.(pane) || (pane === 'workspace' ? 'gemini' : 'chatgpt');
-    const domPane = providerDomPane(provider, pane === 'workspace' ? 'workspace' : 'chat');
     const prepared = await wc.executeJavaScript(`(async () => {
-      const enforceChatMode = ${provider === 'chatgpt' ? 'true' : 'false'};
+      const enforceChatMode = ${pane === 'chat' ? 'true' : 'false'};
       const isStopControl = ${isGenerationStopControl.toString()};
       const visible = (el) => {
         if (!el) return false;
@@ -856,7 +825,7 @@ export class LocalAgentBridge {
         return r.width > 20 && r.height > 10 && s.display !== 'none' && s.visibility !== 'hidden';
       };
       const observe = ${observeUserTurns.toString()};
-      const observation = observe(document, ${JSON.stringify(domPane)});
+      const observation = observe(document, ${JSON.stringify(pane)});
       const assistantMessages = [...document.querySelectorAll('[data-message-author-role="assistant"]')];
       const baseline = {
         url: location.href,
@@ -1090,7 +1059,7 @@ export class LocalAgentBridge {
     const baselineLastAssistantMessageId = prepared?.baseline?.lastAssistantMessageId ?? null;
 
     let verification = null;
-    for (let attempt = 0; attempt < (provider === 'gemini' ? 55 : 20); attempt += 1) {
+    for (let attempt = 0; attempt < (pane === 'workspace' ? 55 : 20); attempt += 1) {
       await new Promise(resolve => setTimeout(resolve, 150));
       verification = await wc.executeJavaScript(`(() => {
         const baselineUrl = ${JSON.stringify(baselineUrl)};
@@ -1100,7 +1069,6 @@ export class LocalAgentBridge {
         const baselineLastAssistantMessageId = ${JSON.stringify(baselineLastAssistantMessageId)};
         const baselineLastUserSignature = ${JSON.stringify(baselineLastUserSignature)};
         const pane = ${JSON.stringify(pane)};
-        const domPane = ${JSON.stringify(domPane)};
         const observe = ${observeUserTurns.toString()};
         const verify = ${verifyUserTurnDelivery.toString()};
         const composer = document.querySelector('#prompt-textarea')
@@ -1108,12 +1076,12 @@ export class LocalAgentBridge {
           || document.querySelector('[contenteditable="true"]');
         const text = composer ? String(composer.innerText || composer.value || '').trim() : '';
         const url = location.href;
-        const observation = observe(document, domPane);
+        const observation = observe(document, pane);
         const assistantMessages = [...document.querySelectorAll('[data-message-author-role="assistant"]')];
         const lastAssistantMessageId = assistantMessages.at(-1)?.getAttribute('data-message-id') || null;
         const composerCleared = !composer || text.length === 0;
         const check = verify({
-          pane: domPane,
+          pane,
           baseline: {
             url: baselineUrl,
             userMessageCount: baselineUserMessageCount,
@@ -1308,16 +1276,10 @@ export class LocalAgentBridge {
       }
 
       if (req.method === 'GET' && requestUrl.pathname === '/v1/control-catalog') {
-        const paneInventory = typeof this.listPanes === 'function'
-          ? this.listPanes()
-          : ['chat', 'workspace'].map(pane => ({ id: pane, pane }));
-        const paneStates = paneInventory.map(entry => {
-          const pane = String(entry?.id || entry?.pane || '');
-          const wc = this.getPaneWebContents?.(pane);
-          return {
-            pane, id: pane, provider: entry?.provider || this.getPaneProvider?.(pane) || null,
-            available: Boolean(wc && !wc.isDestroyed?.()), loading: Boolean(wc?.isLoading?.()),
-          };
+        const paneStates=['chat','workspace'].map(pane=>{
+          const wc=this.getPaneWebContents?.(pane);
+          return {pane,available:Boolean(wc && !wc.isDestroyed?.()),
+            loading:Boolean(wc?.isLoading?.())};
         });
         return json(res, 200, {ok:true,catalog:buildControlCatalog({
           bridgeState:{...this.getState(),busy:this.busy,queueDepth:this.mutationQueue.length},
@@ -1350,21 +1312,18 @@ export class LocalAgentBridge {
           read('canonicalAgents', this.listCanonicalAgents),
         ]);
 
-        const paneInventory = typeof this.listPanes === 'function'
-          ? this.listPanes()
-          : ['chat', 'workspace'].map(pane => ({ id: pane, pane }));
-        const paneStates = paneInventory.map((entry) => {
-          const pane = String(entry?.id || entry?.pane || '');
+        const paneStates = ['chat', 'workspace'].map((pane) => {
           const wc = this.getPaneWebContents?.(pane);
-          const metadata = {
-            pane, id: pane,
-            provider: entry?.provider || this.getPaneProvider?.(pane) || null,
-            profileId: entry?.profileId || null,
-            label: entry?.label || null,
-          };
-          if (!wc || wc.isDestroyed?.()) return { ...metadata, url: null, title: null, loading: false };
+          if (!wc || wc.isDestroyed?.()) {
+            return {
+              pane,
+              url: null,
+              title: null,
+              loading: false,
+            };
+          }
           return {
-            ...metadata,
+            pane,
             url: typeof wc.getURL === 'function' ? wc.getURL() : null,
             title: typeof wc.getTitle === 'function' ? wc.getTitle() : null,
             loading: typeof wc.isLoading === 'function' ? wc.isLoading() : false,
@@ -1538,8 +1497,8 @@ export class LocalAgentBridge {
         }
         const rawPane = requestUrl.searchParams.get('pane');
         const pane = rawPane == null || rawPane === '' ? null : normalizePaneTarget(rawPane);
-        if (rawPane && (!pane || !['chat', 'workspace'].includes(pane))) {
-          return json(res, 400, { ok: false, error: 'valid_core_agent_pane_required' });
+        if (rawPane && !pane) {
+          return json(res, 400, { ok: false, error: 'valid_pane_required' });
         }
         const checkpoint = await this.getAgentRecoveryCheckpoint({ pane });
         return json(res, checkpoint?.ok === false ? 422 : 200, checkpoint);
@@ -1579,13 +1538,11 @@ export class LocalAgentBridge {
 
       if (req.method === 'POST' && requestUrl.pathname === '/v1/message') {
         const body = await readJson(req);
-        const resolved = this.#paneWebContents(body?.pane);
-        const pane = resolved.pane;
+        const pane = normalizePaneTarget(body?.pane);
         const message = messageInput(body);
         if (!pane) return json(res, 400, { ok: false, error: 'valid_message_target_required' });
-        if (!resolved.wc) return json(res, 503, { ok: false, error: 'message_target_unavailable', pane });
         if (!message) return json(res, 400, { ok: false, error: 'valid_message_required' });
-        if (['chat', 'workspace'].includes(pane) && typeof this.getAgentRecoveryCheckpoint === 'function') {
+        if (typeof this.getAgentRecoveryCheckpoint === 'function') {
           const checkpoint = await this.getAgentRecoveryCheckpoint({ pane });
           if (checkpoint?.recoveryRequired || checkpoint?.mutationAllowed === false) {
             return json(res, 409, {
@@ -1610,18 +1567,9 @@ export class LocalAgentBridge {
         if (!targets.length || targets.length !== rawTargets.length) {
           return json(res, 400, { ok: false, error: 'valid_message_targets_required' });
         }
-        const unresolvedTargets = targets.filter(target => !this.#paneWebContents(target).pane);
-        if (unresolvedTargets.length) {
-          return json(res, 400, { ok: false, error: 'valid_message_targets_required', invalidTargets: unresolvedTargets });
-        }
-        const unavailableTargets = targets.filter(target => !this.#paneWebContents(target).wc);
-        if (unavailableTargets.length) {
-          return json(res, 503, { ok: false, error: 'message_targets_unavailable', unavailableTargets });
-        }
         if (typeof this.getAgentRecoveryCheckpoint === 'function') {
           const blockers = [];
           for (const targetPane of targets) {
-            if (!['chat', 'workspace'].includes(targetPane)) continue;
             const checkpoint = await this.getAgentRecoveryCheckpoint({ pane: targetPane });
             if (checkpoint?.recoveryRequired || checkpoint?.mutationAllowed === false) {
               blockers.push({ pane: targetPane, checkpoint });
