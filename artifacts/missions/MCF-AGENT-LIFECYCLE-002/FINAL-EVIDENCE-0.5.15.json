@@ -1,0 +1,179 @@
+{
+  "schema": "mcf-agent-lifecycle-final-evidence/v1",
+  "missionId": "MCF-AGENT-LIFECYCLE-002",
+  "issue": 351,
+  "version": "0.5.15",
+  "codeSha": "5836bef262e7c28bcb30309118ef74a4855323a7",
+  "ci": {
+    "workflow": "Checks",
+    "run": 66,
+    "conclusion": "success",
+    "tests": "43/43"
+  },
+  "immutableAppImage": {
+    "sha256": "02e41339f8b1d34b365fdffb7bcda336abe2037694be831e8fcde13f6e3cba80",
+    "source": "detached worktree at audited SHA",
+    "experimentalMarkerAbsent": true
+  },
+  "directedDelayedAssistantProof": {
+    "instanceId": "proof0515",
+    "classification": "controlled operational fault injection; not organic ChatGPT behavior",
+    "pidStable": true,
+    "envelopeId": "7830083e-bd6c-4e59-b09c-d2c255ad5212",
+    "missionState": "COMPLETED",
+    "receiptSequence": [
+      {
+        "kind": "MISSION_QUEUED",
+        "status": "QUEUED",
+        "createdAt": "2026-09-24T10:26:18.050Z",
+        "evidence": {
+          "pane": "workspace",
+          "executionId": "d30e8fe8-91c6-4e34-ac01-4e3f98b43da9",
+          "envelopeDigest": "286c7316426dbcd690c62d1d048e953c736d92ec146112ee8cd89701219d3ca1",
+          "attemptNumber": 1,
+          "retryOfEnvelopeId": null,
+          "url": "https://chatgpt.com/g/g-p-6ab4a8a7448881918c12953ee47ad080-sophia/c/6ab4c062-ad7c-83e9-ac2b-23a256bd521c"
+        }
+      },
+      {
+        "kind": "MISSION_DELIVERED",
+        "status": "DELIVERED",
+        "createdAt": "2026-09-24T10:26:28.592Z",
+        "evidence": {
+          "pane": "workspace",
+          "executionId": "d30e8fe8-91c6-4e34-ac01-4e3f98b43da9",
+          "url": "https://chatgpt.com/g/g-p-6ab4a8a7448881918c12953ee47ad080-sophia/c/6ab4c062-ad7c-83e9-ac2b-23a256bd521c",
+          "method": "button",
+          "deliveryConfirmed": true,
+          "composerCleared": true,
+          "conversationAdvanced": true,
+          "userMessageCount": 3
+        }
+      },
+      {
+        "kind": "MISSION_ACCEPTANCE_STILL_WAITING",
+        "status": "DELIVERED",
+        "createdAt": "2026-09-24T10:27:28.839Z",
+        "evidence": {
+          "pane": "workspace",
+          "executionId": "d30e8fe8-91c6-4e34-ac01-4e3f98b43da9",
+          "marker": "MCF_MISSION_ACCEPTED envelope_id=7830083e-bd6c-4e59-b09c-d2c255ad5212 agent_id=Sofia",
+          "userMessageId": "aa79b3d1-8e33-4729-b9fd-0a0966a78527",
+          "baselineAssistantMessageId": "9a5ed1dd-1a1f-416e-8ed5-6e41fcf1972d",
+          "observation": "assistant_start_timeout_generation_active_non_terminal",
+          "generationActive": true,
+          "url": "https://chatgpt.com/g/g-p-6ab4a8a7448881918c12953ee47ad080-sophia/c/6ab4c062-ad7c-83e9-ac2b-23a256bd521c"
+        }
+      },
+      {
+        "kind": "MISSION_ACCEPTED",
+        "status": "ACCEPTED",
+        "createdAt": "2026-09-24T10:27:35.645Z",
+        "evidence": {
+          "pane": "workspace",
+          "executionId": "d30e8fe8-91c6-4e34-ac01-4e3f98b43da9",
+          "url": "https://chatgpt.com/g/g-p-6ab4a8a7448881918c12953ee47ad080-sophia/c/6ab4c062-ad7c-83e9-ac2b-23a256bd521c",
+          "marker": "MCF_MISSION_ACCEPTED envelope_id=7830083e-bd6c-4e59-b09c-d2c255ad5212 agent_id=Sofia",
+          "markerObserved": true,
+          "assistantMessageId": "6bbbf0e3-91c5-462b-886a-cfee438999dd",
+          "baselineAssistantMessageId": "9a5ed1dd-1a1f-416e-8ed5-6e41fcf1972d",
+          "userMessageId": "aa79b3d1-8e33-4729-b9fd-0a0966a78527"
+        }
+      },
+      {
+        "kind": "MISSION_WORKING",
+        "status": "WORKING",
+        "createdAt": "2026-09-24T10:27:35.646Z",
+        "evidence": {
+          "pane": "workspace",
+          "executionId": "d30e8fe8-91c6-4e34-ac01-4e3f98b43da9",
+          "marker": "MCF_MISSION_ACCEPTED envelope_id=7830083e-bd6c-4e59-b09c-d2c255ad5212 agent_id=Sofia",
+          "assistantMessageId": "6bbbf0e3-91c5-462b-886a-cfee438999dd",
+          "url": "https://chatgpt.com/g/g-p-6ab4a8a7448881918c12953ee47ad080-sophia/c/6ab4c062-ad7c-83e9-ac2b-23a256bd521c"
+        }
+      },
+      {
+        "kind": "MISSION_RESULT_CAPTURED",
+        "status": "RESULT_CAPTURED",
+        "createdAt": "2026-09-24T10:27:36.862Z",
+        "evidence": {
+          "pane": "workspace",
+          "executionId": "d30e8fe8-91c6-4e34-ac01-4e3f98b43da9",
+          "assistantMessageId": "6bbbf0e3-91c5-462b-886a-cfee438999dd",
+          "conversationId": "6ab4c062-ad7c-83e9-ac2b-23a256bd521c",
+          "resultSha256": "12724edd2d943135e6123da875687d97605b555725f487d5f8b1fa3e9cb2213e",
+          "terminalSignal": "ui_generation_inactive_with_final_actions",
+          "url": "https://chatgpt.com/g/g-p-6ab4a8a7448881918c12953ee47ad080-sophia/c/6ab4c062-ad7c-83e9-ac2b-23a256bd521c"
+        }
+      },
+      {
+        "kind": "MISSION_COMPLETED",
+        "status": "COMPLETED",
+        "createdAt": "2026-09-24T10:27:36.868Z",
+        "evidence": {
+          "pane": "workspace",
+          "executionId": "d30e8fe8-91c6-4e34-ac01-4e3f98b43da9",
+          "assistantMessageId": "6bbbf0e3-91c5-462b-886a-cfee438999dd",
+          "conversationId": "6ab4c062-ad7c-83e9-ac2b-23a256bd521c",
+          "resultSha256": "12724edd2d943135e6123da875687d97605b555725f487d5f8b1fa3e9cb2213e",
+          "terminalSignal": "ui_generation_inactive_with_final_actions",
+          "url": "https://chatgpt.com/g/g-p-6ab4a8a7448881918c12953ee47ad080-sophia/c/6ab4c062-ad7c-83e9-ac2b-23a256bd521c"
+        }
+      }
+    ],
+    "result": {
+      "assistantMessageId": "6bbbf0e3-91c5-462b-886a-cfee438999dd",
+      "linkedUserMessageId": "aa79b3d1-8e33-4729-b9fd-0a0966a78527",
+      "resultSha256": "12724edd2d943135e6123da875687d97605b555725f487d5f8b1fa3e9cb2213e",
+      "terminalProof": {
+        "generationFinished": true,
+        "terminalSignal": "ui_generation_inactive_with_final_actions",
+        "generationActive": false,
+        "stableForMs": 1209,
+        "finalActionsObserved": true
+      }
+    },
+    "faultInjection": {
+      "identityHiddenMs": 85000,
+      "generationProxyAfterMs": 55000,
+      "baselineCount": 2,
+      "hiddenCount": 2,
+      "restoreCount": 1,
+      "proxyCreated": true,
+      "proxyRemoved": true,
+      "hiddenNodesRemaining": 0
+    },
+    "screenshots": {
+      "acceptanceStillWaiting": {
+        "path": "visual-0.5.15-proof0515-2-ACCEPTANCE-STILL-WAITING.png",
+        "sha256": "feaf4f9815e319b5d26dff4797a80ed335c1f7fcfeb4de2d5224ad386e12f25e"
+      },
+      "completed": {
+        "path": "visual-0.5.15-proof0515-4-COMPLETED.png",
+        "sha256": "ac538c8c556c2daac1dd86b384bf03136877ba9e55622a3e2a736a48d85c58ef"
+      }
+    }
+  },
+  "independentAudit": {
+    "agent": "Emily",
+    "envelopeId": "f60b2c2f-ce1f-4d01-801c-d53465cc018e",
+    "state": "COMPLETED",
+    "resultSha256": "8193a448eb2aba9e3c28dc3f31163a7b75d3e48bb02b8c5c61b4d2c4e907a742",
+    "decision": "PASS",
+    "residualCritical": 0,
+    "residualHigh": 0,
+    "residualProbatoryBlockers": 0,
+    "screenshot": {
+      "path": "visual-0.5.15-proof0515-final-audit-3-COMPLETED.png",
+      "sha256": "2dd4b65f5bf37bf24dbbfd2abbbf08caaab94e7daee535f9689bd2f232e56b0e"
+    }
+  },
+  "governance": {
+    "humanAuthority": "LEANDRO",
+    "orchestrator": "MESTRE",
+    "architecturalValidator": "Sofia",
+    "independentAuditor": "Emily",
+    "pullRequestMerge": "not performed",
+    "deployment": "not performed"
+  }
+}

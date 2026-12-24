@@ -1,0 +1,256 @@
+{
+  "schema": "mcf-runtime-controlled-smoke/v1",
+  "source": {
+    "version": "0.5.15",
+    "sha": "5836bef262e7c28bcb30309118ef74a4855323a7",
+    "runtimeModule": "src/main/agent-runtime.mjs",
+    "testRunner": false,
+    "sourceModified": false,
+    "appStateModified": false
+  },
+  "faultModel": {
+    "type": "surface-controlled-observation",
+    "firstObservation": {
+      "error": "assistant_start_timeout",
+      "generationActive": true
+    },
+    "secondObservation": {
+      "accepted": true,
+      "assistantMessageId": "assistant-runtime-delayed-001"
+    }
+  },
+  "startObservations": 2,
+  "envelopeId": "0b3f6df8-8d28-4fb3-ac35-a9b8ca94ccdb",
+  "finalState": "COMPLETED",
+  "resultReadBackValid": true,
+  "parentStatus": {
+    "parentMissionId": "MCF-RUNTIME-DELAYED-ACCEPTANCE-SMOKE-0.5.15",
+    "required": 1,
+    "completed": 1,
+    "active": 0,
+    "attempts": 1,
+    "closable": true,
+    "blockers": []
+  },
+  "receiptKinds": [
+    "MISSION_QUEUED",
+    "MISSION_DELIVERED",
+    "MISSION_ACCEPTANCE_STILL_WAITING",
+    "MISSION_ACCEPTED",
+    "MISSION_WORKING",
+    "MISSION_RESULT_CAPTURED",
+    "MISSION_COMPLETED"
+  ],
+  "assertions": {
+    "stillWaitingObserved": true,
+    "acceptedObserved": true,
+    "workingObserved": true,
+    "resultCapturedObserved": true,
+    "completedObserved": true,
+    "unverifiedAbsent": true
+  },
+  "mission": {
+    "schema": "mcf-agent-mission-execution/v1",
+    "envelopeId": "0b3f6df8-8d28-4fb3-ac35-a9b8ca94ccdb",
+    "missionId": "MCF-RUNTIME-DELAYED-ACCEPTANCE-SMOKE-0.5.15",
+    "parentMissionId": "MCF-RUNTIME-DELAYED-ACCEPTANCE-SMOKE-0.5.15",
+    "required": true,
+    "executionId": "3e0c93ea-43f0-4eb2-9f94-afea6b8dedc9",
+    "agentId": "Sofia",
+    "role": "Arquitetura de Software",
+    "pane": "workspace",
+    "sessionId": "runtime-smoke-session-sofia",
+    "traceId": "runtime-smoke-trace-sofia",
+    "contractRef": "docs/agentes/SOFIA.md",
+    "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3",
+    "envelopeDigest": "26a3972e72a8225897fcdf6e777d636aa323d2d6c75ee86c79d505cdb0147860",
+    "envelope": {
+      "schema": "mcf-mission-envelope/v1",
+      "envelopeId": "0b3f6df8-8d28-4fb3-ac35-a9b8ca94ccdb",
+      "createdAt": "2026-09-24T10:30:31.769Z",
+      "missionId": "MCF-RUNTIME-DELAYED-ACCEPTANCE-SMOKE-0.5.15",
+      "parentMissionId": "MCF-RUNTIME-DELAYED-ACCEPTANCE-SMOKE-0.5.15",
+      "required": true,
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "runtime-smoke-session-sofia",
+        "traceId": "runtime-smoke-trace-sofia"
+      },
+      "authority": {
+        "human": "LEANDRO",
+        "orchestrator": "MESTRE"
+      },
+      "objective": "Provar timeout de aceite com geração ativa sem falso UNVERIFIED.",
+      "inputs": [
+        "SHA 5836bef262e7c28bcb30309118ef74a4855323a7"
+      ],
+      "constraints": [],
+      "expectedOutputs": [
+        "MISSION_ACCEPTANCE_STILL_WAITING",
+        "COMPLETED"
+      ]
+    },
+    "attemptNumber": 1,
+    "retryOfEnvelopeId": null,
+    "acceptanceMarker": "MCF_MISSION_ACCEPTED envelope_id=0b3f6df8-8d28-4fb3-ac35-a9b8ca94ccdb agent_id=Sofia",
+    "state": "COMPLETED",
+    "revision": 6,
+    "createdAt": "2026-09-24T10:30:31.771Z",
+    "updatedAt": "2026-09-24T10:30:32.585Z",
+    "result": {
+      "schema": "mcf-agent-result/v1",
+      "envelopeId": "0b3f6df8-8d28-4fb3-ac35-a9b8ca94ccdb",
+      "missionId": "MCF-RUNTIME-DELAYED-ACCEPTANCE-SMOKE-0.5.15",
+      "parentMissionId": "MCF-RUNTIME-DELAYED-ACCEPTANCE-SMOKE-0.5.15",
+      "executionId": "3e0c93ea-43f0-4eb2-9f94-afea6b8dedc9",
+      "agentId": "Sofia",
+      "pane": "workspace",
+      "sessionId": "runtime-smoke-session-sofia",
+      "traceId": "runtime-smoke-trace-sofia",
+      "envelopeDigest": "26a3972e72a8225897fcdf6e777d636aa323d2d6c75ee86c79d505cdb0147860",
+      "conversationId": "runtime-delayed-acceptance-001",
+      "assistantMessageId": "assistant-runtime-delayed-001",
+      "acceptedAssistantStartMessageId": "assistant-runtime-delayed-001",
+      "acceptedAssistantMessageId": "assistant-runtime-delayed-001",
+      "linkedUserMessageId": "user-runtime-delayed-001",
+      "assistantIdMigratedFrom": null,
+      "acceptanceMarkerObserved": false,
+      "url": "mcf-runtime-smoke://sofia/delayed-acceptance",
+      "text": "PROBE_RUNTIME_DELAYED_ACCEPTANCE_OK",
+      "resultSha256": "1acddc72c0ef2a9b13fc44c626422d6fbbfbf0e2e1b75939bae3ab8d0071030e",
+      "capturedAt": "2026-09-24T10:30:32.582Z",
+      "terminalProof": {
+        "generationFinished": true,
+        "terminalSignal": "ui_generation_inactive_with_final_actions",
+        "generationActive": false,
+        "stableForMs": 1500,
+        "finalActionsObserved": true
+      }
+    },
+    "lastError": null,
+    "lastTransition": {
+      "from": "RESULT_CAPTURED",
+      "to": "COMPLETED",
+      "at": "2026-09-24T10:30:32.585Z",
+      "evidence": {
+        "assistantMessageId": "assistant-runtime-delayed-001",
+        "conversationId": "runtime-delayed-acceptance-001",
+        "resultSha256": "1acddc72c0ef2a9b13fc44c626422d6fbbfbf0e2e1b75939bae3ab8d0071030e"
+      }
+    },
+    "delivery": {
+      "userMessageId": "user-runtime-delayed-001",
+      "baselineAssistantMessageId": "assistant-before-runtime-delayed-001",
+      "url": "mcf-runtime-smoke://sofia/delayed-acceptance"
+    },
+    "acceptedAssistantStartMessageId": "assistant-runtime-delayed-001",
+    "acceptedAssistantMessageId": "assistant-runtime-delayed-001",
+    "acceptanceMarkerObserved": false
+  },
+  "receipts": [
+    {
+      "kind": "MISSION_QUEUED",
+      "status": "QUEUED",
+      "createdAt": "2026-09-24T10:30:31.771Z",
+      "evidence": {
+        "pane": "workspace",
+        "executionId": "3e0c93ea-43f0-4eb2-9f94-afea6b8dedc9",
+        "envelopeDigest": "26a3972e72a8225897fcdf6e777d636aa323d2d6c75ee86c79d505cdb0147860",
+        "attemptNumber": 1,
+        "retryOfEnvelopeId": null,
+        "url": "mcf-runtime-smoke://sofia/delayed-acceptance"
+      }
+    },
+    {
+      "kind": "MISSION_DELIVERED",
+      "status": "DELIVERED",
+      "createdAt": "2026-09-24T10:30:31.776Z",
+      "evidence": {
+        "pane": "workspace",
+        "executionId": "3e0c93ea-43f0-4eb2-9f94-afea6b8dedc9",
+        "url": "mcf-runtime-smoke://sofia/delayed-acceptance",
+        "method": "controlled-runtime-smoke",
+        "deliveryConfirmed": true,
+        "composerCleared": true,
+        "conversationAdvanced": true,
+        "userMessageCount": null
+      }
+    },
+    {
+      "kind": "MISSION_ACCEPTANCE_STILL_WAITING",
+      "status": "DELIVERED",
+      "createdAt": "2026-09-24T10:30:32.028Z",
+      "evidence": {
+        "pane": "workspace",
+        "executionId": "3e0c93ea-43f0-4eb2-9f94-afea6b8dedc9",
+        "marker": "MCF_MISSION_ACCEPTED envelope_id=0b3f6df8-8d28-4fb3-ac35-a9b8ca94ccdb agent_id=Sofia",
+        "userMessageId": "user-runtime-delayed-001",
+        "baselineAssistantMessageId": "assistant-before-runtime-delayed-001",
+        "observation": "assistant_start_timeout_generation_active_non_terminal",
+        "generationActive": true,
+        "url": "mcf-runtime-smoke://sofia/delayed-acceptance"
+      }
+    },
+    {
+      "kind": "MISSION_ACCEPTED",
+      "status": "ACCEPTED",
+      "createdAt": "2026-09-24T10:30:32.280Z",
+      "evidence": {
+        "pane": "workspace",
+        "executionId": "3e0c93ea-43f0-4eb2-9f94-afea6b8dedc9",
+        "url": "mcf-runtime-smoke://sofia/delayed-acceptance",
+        "marker": "MCF_MISSION_ACCEPTED envelope_id=0b3f6df8-8d28-4fb3-ac35-a9b8ca94ccdb agent_id=Sofia",
+        "markerObserved": false,
+        "assistantMessageId": "assistant-runtime-delayed-001",
+        "baselineAssistantMessageId": "assistant-before-runtime-delayed-001",
+        "userMessageId": "user-runtime-delayed-001"
+      }
+    },
+    {
+      "kind": "MISSION_WORKING",
+      "status": "WORKING",
+      "createdAt": "2026-09-24T10:30:32.281Z",
+      "evidence": {
+        "pane": "workspace",
+        "executionId": "3e0c93ea-43f0-4eb2-9f94-afea6b8dedc9",
+        "marker": "MCF_MISSION_ACCEPTED envelope_id=0b3f6df8-8d28-4fb3-ac35-a9b8ca94ccdb agent_id=Sofia",
+        "assistantMessageId": "assistant-runtime-delayed-001",
+        "url": "mcf-runtime-smoke://sofia/delayed-acceptance"
+      }
+    },
+    {
+      "kind": "MISSION_RESULT_CAPTURED",
+      "status": "RESULT_CAPTURED",
+      "createdAt": "2026-09-24T10:30:32.584Z",
+      "evidence": {
+        "pane": "workspace",
+        "executionId": "3e0c93ea-43f0-4eb2-9f94-afea6b8dedc9",
+        "assistantMessageId": "assistant-runtime-delayed-001",
+        "conversationId": "runtime-delayed-acceptance-001",
+        "resultSha256": "1acddc72c0ef2a9b13fc44c626422d6fbbfbf0e2e1b75939bae3ab8d0071030e",
+        "terminalSignal": "ui_generation_inactive_with_final_actions",
+        "url": "mcf-runtime-smoke://sofia/delayed-acceptance"
+      }
+    },
+    {
+      "kind": "MISSION_COMPLETED",
+      "status": "COMPLETED",
+      "createdAt": "2026-09-24T10:30:32.586Z",
+      "evidence": {
+        "pane": "workspace",
+        "executionId": "3e0c93ea-43f0-4eb2-9f94-afea6b8dedc9",
+        "assistantMessageId": "assistant-runtime-delayed-001",
+        "conversationId": "runtime-delayed-acceptance-001",
+        "resultSha256": "1acddc72c0ef2a9b13fc44c626422d6fbbfbf0e2e1b75939bae3ab8d0071030e",
+        "terminalSignal": "ui_generation_inactive_with_final_actions",
+        "url": "mcf-runtime-smoke://sofia/delayed-acceptance"
+      }
+    }
+  ]
+}
