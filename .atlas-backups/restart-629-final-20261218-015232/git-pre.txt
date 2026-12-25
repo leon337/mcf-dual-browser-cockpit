@@ -1,0 +1,8 @@
+feat/missao-629-sessoes-paralelas
+e84c633 fix(missao-629): ack fora da fila global, status consultavel, timeouts compativeis
+036d7a7 fix(missao-629): P0 entrega confiavel - 3 estados, ack, wake fail-closed
+ac8bca0 feat(missao-629): sessoes paralelas por par (missao, agente) - fases 2-3
+## feat/missao-629-sessoes-paralelas...origin/feat/missao-629-sessoes-paralelas
+?? .atlas-backups/
+?? docs/gemini-browser-connector.md
+stash@{0}: On main: rename-local-preservado-restart-629-20261218-0128

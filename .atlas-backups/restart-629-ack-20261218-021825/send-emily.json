@@ -1,0 +1,60 @@
+{
+  "http": 200,
+  "ok": true,
+  "pane": "pane-a5648a4c98",
+  "method": "button",
+  "domPresent": true,
+  "deliveryConfirmed": true,
+  "accepted": true,
+  "acceptanceEvidence": "ack_marker",
+  "sendingStatus": false,
+  "ackMarker": "OK-629-EMILY-721F2717",
+  "ackStatusUrl": "/v1/message-ack?ackMarker=OK-629-EMILY-721F2717",
+  "wake": {
+    "clicked": true,
+    "clickMethod": "sendInputEvent",
+    "polls": 20,
+    "waitedMs": 2772,
+    "timeoutMs": 3000,
+    "lastProbe": {
+      "composerPresent": true,
+      "composerEditable": true,
+      "composerFocused": true,
+      "priorSending": false,
+      "generationActive": false,
+      "visibility": "visible",
+      "mutations": 0,
+      "msSinceLastMutation": 2770
+    },
+    "ok": true,
+    "skipped": false,
+    "degraded": false,
+    "warm": false,
+    "reason": "cold_wake_dwell_elapsed"
+  },
+  "backgroundPrepared": {
+    "wasSuspended": false,
+    "wasHidden": false
+  },
+  "composerCleared": true,
+  "conversationAdvanced": true,
+  "userMessageCount": 2,
+  "userMessageId": null,
+  "baselineAssistantMessageId": null,
+  "postSendStable": true,
+  "postSendCleanup": null,
+  "url": "https://muse.ai/thread/6a13cf57-05a8-41b9-a95a-63a4d5ea20e7",
+  "title": "Conversa — Emily",
+  "mission": {
+    "missionId": "629",
+    "agent": "emily",
+    "paneId": "pane-a5648a4c98",
+    "action": "reuse",
+    "reused": true,
+    "wake": false,
+    "label": "Emily · Missão #629",
+    "agentId": "emily",
+    "threadUrl": "https://muse.ai/thread/6a13cf57-05a8-41b9-a95a-63a4d5ea20e7",
+    "ackMarker": "OK-629-EMILY-721F2717"
+  }
+}

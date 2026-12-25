@@ -1,0 +1,243 @@
+{
+  "version": 1,
+  "chat": {
+    "url": "https://chatgpt.com/c/6b246421-d1b8-83e8-865e-d159d5e4ae0a"
+  },
+  "workspace": {
+    "url": "https://gemini.google.com/app/b34e4e79954e739b"
+  },
+  "panes": [
+    {
+      "id": "chat",
+      "provider": "chatgpt",
+      "profileId": "chat-main",
+      "label": "ChatGPT · principal",
+      "missionId": null,
+      "agent": null,
+      "suspended": false,
+      "url": "https://chatgpt.com/c/6b246421-d1b8-83e8-865e-d159d5e4ae0a"
+    },
+    {
+      "id": "workspace",
+      "provider": "gemini",
+      "profileId": "gemini-main",
+      "label": "Gemini · workspace",
+      "missionId": null,
+      "agent": null,
+      "suspended": false,
+      "url": "https://gemini.google.com/app/b34e4e79954e739b"
+    },
+    {
+      "id": "pane-3cf084d157",
+      "provider": "web",
+      "profileId": "vision-lab-web",
+      "label": "Atlas",
+      "missionId": null,
+      "agent": null,
+      "suspended": false,
+      "url": "https://muse.ai/thread/204ac9f4-aa18-4be7-b165-0b16db6302b7"
+    },
+    {
+      "id": "pane-f613b2af89",
+      "provider": "web",
+      "profileId": "muse-leonardo-paulo",
+      "label": "Muse · Resgate",
+      "missionId": null,
+      "agent": null,
+      "suspended": false,
+      "url": "https://muse.ai/thread/3b6fcb53-f192-4d24-8ad4-a13dc55a1188"
+    },
+    {
+      "id": "pane-a9b19ccbb3",
+      "provider": "web",
+      "profileId": "muse-emily",
+      "label": "Muse · Emily",
+      "missionId": null,
+      "agent": null,
+      "suspended": false,
+      "url": "https://muse.ai/"
+    },
+    {
+      "id": "pane-631fb87ee5",
+      "provider": "web",
+      "profileId": "leo-mcf",
+      "label": "Leo MCF",
+      "missionId": null,
+      "agent": null,
+      "suspended": true,
+      "url": "https://muse.ai/"
+    },
+    {
+      "id": "pane-caa5f7a62c",
+      "provider": "web",
+      "profileId": "leonardo-mcf",
+      "label": "Leonardo MCF",
+      "missionId": null,
+      "agent": null,
+      "suspended": false,
+      "url": "https://muse.ai/"
+    },
+    {
+      "id": "pane-dc7a08be98",
+      "provider": "web",
+      "profileId": "carlos-mcf",
+      "label": "Carlos MCF",
+      "missionId": null,
+      "agent": null,
+      "suspended": false,
+      "url": "https://muse.ai/thread/a6ff6401-da8d-436a-9a88-a8ef2c2bdbd2"
+    },
+    {
+      "id": "pane-81726e2674",
+      "provider": "web",
+      "profileId": "rafael-mcf",
+      "label": "Muse · Rafael",
+      "missionId": null,
+      "agent": null,
+      "suspended": true,
+      "url": "https://muse.ai/thread/35a10b21-38ab-4718-bd49-4cab36b5da2f"
+    },
+    {
+      "id": "pane-303a62335b",
+      "provider": "web",
+      "profileId": "vision-lab-web",
+      "label": "Atlas · Missão #627",
+      "missionId": "627",
+      "agent": "atlas",
+      "suspended": false,
+      "url": "https://muse.ai/thread/8c3223d4-a595-4f57-b82d-99144e494e2a"
+    },
+    {
+      "id": "pane-1572180fa5",
+      "provider": "web",
+      "profileId": "vision-lab-web",
+      "label": "Atlas · Missão #629",
+      "missionId": "629",
+      "agent": "atlas",
+      "suspended": true,
+      "url": "https://muse.ai/thread/ca836a37-fa5a-4cc8-ae6f-47631999b845"
+    },
+    {
+      "id": "pane-78f572bc9f",
+      "provider": "web",
+      "profileId": "mestre-mcf",
+      "label": "Mestre · Seleção #625/#627/#629",
+      "missionId": null,
+      "agent": null,
+      "suspended": false,
+      "url": "https://muse.ai/thread/b85b8bba-86aa-4c3d-857b-97d6839bcf79"
+    },
+    {
+      "id": "pane-6ed2e84e3d",
+      "provider": "web",
+      "profileId": "muse-leonardo-paulo",
+      "label": "Sofia · Missão #629",
+      "missionId": "629",
+      "agent": "sofia",
+      "suspended": false,
+      "url": "https://muse.ai/thread/12f6f02b-e5f6-4573-b3a7-8c1c1623e2c3"
+    },
+    {
+      "id": "pane-a5648a4c98",
+      "provider": "web",
+      "profileId": "muse-emily",
+      "label": "Emily · Missão #629",
+      "missionId": "629",
+      "agent": "emily",
+      "suspended": false,
+      "url": "https://muse.ai/thread/6a13cf57-05a8-41b9-a95a-63a4d5ea20e7"
+    },
+    {
+      "id": "pane-fd018ba7c7",
+      "provider": "web",
+      "profileId": "rafael-mcf",
+      "label": "Rafael · Missão #625",
+      "missionId": "625",
+      "agent": "rafael",
+      "suspended": false,
+      "url": "https://muse.ai/thread/0d20c283-668e-487e-9286-1aa948e36751"
+    }
+  ],
+  "splitRatio": 0.3067015826639705,
+  "stageMode": "3x3",
+  "gridProportions": {
+    "1x": {
+      "columns": [
+        1
+      ],
+      "rows": [
+        1
+      ]
+    },
+    "2x": {
+      "columns": [
+        0.46996338114197,
+        0.53003661885803
+      ],
+      "rows": [
+        1
+      ]
+    },
+    "2x2": {
+      "columns": [
+        0.5042845634633922,
+        0.49571543653660777
+      ],
+      "rows": [
+        0.47055836014336133,
+        0.5294416398566386
+      ]
+    },
+    "3x2": {
+      "columns": [
+        0.3333333333333333,
+        0.3333333333333333,
+        0.3333333333333333
+      ],
+      "rows": [
+        0.422842616357174,
+        0.577157383642826
+      ]
+    },
+    "3x3": {
+      "columns": [
+        0.4039668653258438,
+        0.3112145923951236,
+        0.2848185422790325
+      ],
+      "rows": [
+        0.2968207295610529,
+        0.3003905619920022,
+        0.402788708446945
+      ]
+    }
+  },
+  "paneZoomByProfile": {},
+  "pinnedPaneId": "pane-3cf084d157",
+  "stagePaneOrder": [
+    "pane-78f572bc9f",
+    "pane-f613b2af89",
+    "pane-6ed2e84e3d",
+    "pane-fd018ba7c7",
+    "pane-a5648a4c98",
+    "pane-dc7a08be98",
+    "pane-a9b19ccbb3",
+    "pane-caa5f7a62c",
+    "pane-303a62335b",
+    "chat",
+    "workspace",
+    "pane-81726e2674",
+    "pane-1572180fa5",
+    "pane-631fb87ee5"
+  ],
+  "window": {
+    "bounds": {
+      "x": 16,
+      "y": 10,
+      "width": 1504,
+      "height": 790
+    },
+    "maximized": true
+  },
+  "savedAt": "2026-12-18T04:32:33.566Z"
+}

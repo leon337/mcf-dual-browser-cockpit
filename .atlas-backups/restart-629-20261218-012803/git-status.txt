@@ -1,0 +1,6 @@
+ M src/main/bridge.mjs
+ M src/main/main.mjs
+ M src/main/pane-registry.mjs
+ M test/pane-registry.test.mjs
+?? .atlas-backups/
+?? docs/gemini-browser-connector.md

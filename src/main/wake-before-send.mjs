@@ -28,7 +28,15 @@
  *    menos coldMinDwellMs); sem esse sinal, espera coldFullDwellMs,
  *    que reproduz os ~3s observados pelo Leandro sem virar sleep cego
  *    maior que o teto.
- * 4. Timeout duro (sem composer/editavel): aborta ANTES de preencher,
+ * 4. Painel "Inativo" (#50): document.hasFocus()===false e inativo,
+ *    mesmo com composerFocused=true. Painel quente inativo NAO pula o
+ *    wake; o clique do bridge chama wc.focus() (foco do webContents,
+ *    sem palco e sem mainWindow.focus()) antes do clique sintetico.
+ *    Prontidao exige documento nao-inativo; inativo persistente apos o
+ *    clique aborta antes de preencher com chat_wake_inactive retrySafe
+ *    (nada digitado, sem duplicacao). visibility=hidden sozinho nao e
+ *    inativo: painel em background e oculto por desenho.
+ * 5. Timeout duro (sem composer/editavel): aborta ANTES de preencher,
  *    erro recuperavel e retrySafe, nada foi digitado nem enviado, logo
  *    nao ha risco de duplicar. Timeout macio (duro ok, foco/quietude
  *    nao confirmados): prossegue uma unica vez com degraded=true, para
@@ -82,6 +90,8 @@ export function classifyWakeProbe(probe) {
       editable: false,
       priorSending: false,
       generationActive: false,
+      documentHasFocus: null,
+      inactive: false,
     };
   }
   const editable = probe.composerPresent === true && probe.composerEditable === true;
@@ -92,6 +102,11 @@ export function classifyWakeProbe(probe) {
     editable,
     priorSending: probe.priorSending === true,
     generationActive: probe.generationActive === true,
+    documentHasFocus: typeof probe.documentHasFocus === 'boolean'
+      ? probe.documentHasFocus : null,
+    // #50: so o false explicito e inativo; null/ausente (sonda antiga)
+    // nao inventa bloqueio novo.
+    inactive: probe.documentHasFocus === false,
   };
 }
 
@@ -103,6 +118,8 @@ function summarizeProbe(probe, classification) {
     composerFocused: classification.focused,
     priorSending: classification.priorSending,
     generationActive: classification.generationActive,
+    documentHasFocus: classification.documentHasFocus,
+    inactive: classification.inactive,
     visibility: typeof probe.visibility === 'string' ? probe.visibility : null,
     mutations: Number.isFinite(Number(probe.mutations)) ? Number(probe.mutations) : null,
     msSinceLastMutation: Number.isFinite(Number(probe.msSinceLastMutation))
@@ -138,12 +155,14 @@ export async function wakeBeforeSend({
   let polls = 0;
   let clicked = false;
   let clickMethod = null;
+  let documentFocusAttempted = false;
   let lastProbe = null;
   let lastClass = classifyWakeProbe(null);
 
   const finish = (fields) => ({
     clicked,
     clickMethod,
+    documentFocusAttempted,
     polls,
     waitedMs: Math.max(0, now() - startedAt),
     timeoutMs: cfg.timeoutMs,
@@ -193,7 +212,8 @@ export async function wakeBeforeSend({
     // Ja acordado e recem-usado: composer focado e editavel. O estado
     // "enviando" da bolha anterior pode atrasar em relacao a confirmacao
     // do bridge, por isso ele nao bloqueia o painel quente.
-    if (warm && initial.hardReady && initial.focused && !initial.priorSending) {
+    if (warm && initial.hardReady && initial.focused && !initial.priorSending
+      && !initial.inactive) {
       return finish({
         ok: true,
         skipped: true,
@@ -207,6 +227,7 @@ export async function wakeBeforeSend({
       const clickResult = await click(lastProbe);
       clicked = true;
       clickMethod = typeof clickResult?.method === 'string' ? clickResult.method : 'unknown';
+      documentFocusAttempted = clickResult?.documentFocusAttempted === true;
     } catch (error) {
       // Clique falhou: o foco DOM do passo de preparo existente ainda
       // acontece; seguir sondando e marcar degradado no resultado.
@@ -231,7 +252,8 @@ export async function wakeBeforeSend({
         && msSinceLastMutation >= cfg.quietMs;
 
       let ready = false;
-      if (current.hardReady && current.focused && !current.priorSending) {
+      if (current.hardReady && current.focused && !current.priorSending
+        && !current.inactive) {
         if (warm) {
           ready = elapsed >= cfg.warmMinDwellMs;
         } else {
@@ -278,6 +300,22 @@ export async function wakeBeforeSend({
         retrySafe: true,
         resent: false,
         reason: 'prior_sending_blocks_send',
+      });
+    }
+    if (lastClass.inactive) {
+      // #50: inativo persistente (wc.focus + clique nao acordaram o
+      // documento) nunca preenche, nem em painel quente: e exatamente
+      // o estado que deixava a mensagem "Ainda enviando".
+      return finish({
+        ok: false,
+        skipped: false,
+        degraded: true,
+        timedOut: true,
+        warm,
+        error: 'chat_wake_inactive',
+        retrySafe: true,
+        resent: false,
+        reason: 'document_inactive_after_wake',
       });
     }
     if (lastClass.hardReady && warm) {

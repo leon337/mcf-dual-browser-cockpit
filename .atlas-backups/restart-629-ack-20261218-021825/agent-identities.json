@@ -1,0 +1,1310 @@
+{
+  "schema": "mcf-pane-agent-runtime/v1",
+  "version": 2,
+  "instanceId": "notebook",
+  "missionId": "MCF-DUAL-AGENT-IDENTITY-001",
+  "bindings": {
+    "workspace": {
+      "pane": "workspace",
+      "agentId": "Sofia",
+      "role": "Arquitetura de Software",
+      "contractRef": "docs/agentes/SOFIA.md",
+      "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3",
+      "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+      "traceId": "f87c4439-492d-4253-bf82-32c1b084446e",
+      "state": "RECONCILING",
+      "handshakeVerified": false,
+      "reconciliationRequired": true,
+      "reconciliationReason": "identity_bootstrap_delivery_uncertain",
+      "pendingBootstrap": {
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "agentId": "Sofia",
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3",
+        "expectedProjectRoot": null,
+        "deliveryConfirmed": false,
+        "userMessageId": null,
+        "url": null,
+        "startedAt": "2026-12-13T20:37:36.211Z"
+      },
+      "chatUrl": "https://gemini.google.com/app",
+      "lastError": "identity_bootstrap_reconciliation_required",
+      "updatedAt": "2026-12-18T04:53:43.283Z"
+    }
+  },
+  "missions": {},
+  "receipts": [
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "a47c3621-d13f-4919-9968-09739b7e94a1",
+      "kind": "IDENTITY_BOOTSTRAP_DELIVERY_UNCERTAIN",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-13T17:26:51.018Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "error": "message_send_unconfirmed",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "url": "https://chatgpt.com/c/6b1ed551-46d0-83e8-bf2e-e32323556680",
+        "reconciliationRequired": true
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "11da02d5-a612-4ab5-a55d-82cce81a742e",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-13T17:27:51.251Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_probe_failed",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://chatgpt.com/c/6b1ed551-46d0-83e8-bf2e-e32323556680"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "1a6e9f32-f016-4261-9957-b5e00ea98f37",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-13T17:30:17.668Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_probe_failed",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://chatgpt.com/c/6b1ed551-46d0-83e8-bf2e-e32323556680"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "a3732849-6cb8-4248-ab8e-f3031a13c34e",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-13T17:30:48.599Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_probe_failed",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://chatgpt.com/c/6b1ed551-46d0-83e8-bf2e-e32323556680"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "3c28cc29-22e6-433c-9f06-30a6b0f1ffaf",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-13T17:31:06.713Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_probe_failed",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://chatgpt.com/c/6b1ed551-46d0-83e8-bf2e-e32323556680"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "9e86cd53-7bc1-444d-999f-c17c2e6e9e37",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-13T17:31:51.942Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_probe_failed",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://chatgpt.com/c/6b1ed551-46d0-83e8-bf2e-e32323556680"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "6add0a76-7fb8-419a-8535-7b475554d12e",
+      "kind": "HANDSHAKE_VERIFIED",
+      "status": "READY",
+      "createdAt": "2026-12-13T17:32:53.352Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "url": "https://chatgpt.com/c/6b1ed551-46d0-83e8-bf2e-e32323556680",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reconciled": true,
+        "userMessageId": null,
+        "assistantMessageId": "9780adfd-d835-4ccf-b359-b5854e82b921"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "a0e1b38f-23cf-422f-9d5d-1923425d5be4",
+      "kind": "IDENTITY_BOOTSTRAP_DELIVERY_UNCERTAIN",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-13T20:37:48.477Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "error": "message_send_unconfirmed",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "url": "https://gemini.google.com/app",
+        "reconciliationRequired": true
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "cc8b736b-5ff2-4f5f-a3e6-59eba0aad0d1",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-13T20:38:48.506Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/070c961081f626c5"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "3b0ce058-585c-4596-addf-09faaeefc05e",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-13T21:52:23.748Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app?pli=1"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "89906eb8-3c8f-48d2-9c10-f931d13b4454",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-13T22:28:51.301Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/5e714de4ef5af0cc"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "95237df3-49b2-44ea-bd04-d046197c6875",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-14T00:40:06.644Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/5e714de4ef5af0cc"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "cdfa27f3-3cf8-49e2-92bf-187d4b68fb4a",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-14T18:39:51.125Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/744f7b04a52bc128"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "8fdc25b1-09a0-457a-9ba6-aa905ef6c53b",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-15T01:28:06.080Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/744f7b04a52bc128"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "b7706e05-8058-4e63-b06e-5f070684c6fa",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-15T02:09:12.640Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/744f7b04a52bc128"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "a9fd95df-b703-4f73-81b2-8d90c5461e17",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-15T04:05:32.610Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "33279e33-5893-4457-a3e9-64124d9718d1",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-15T04:16:12.509Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "793e275a-e41d-41a6-be67-352b6af8a2c2",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-15T04:48:17.760Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "2b3ac579-4005-4fce-874e-46e98481307f",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-15T05:23:04.667Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "c197c30e-c54d-4e3b-b281-e8ea86d21d07",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-15T14:56:43.909Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "29e64f3a-5bb9-42fe-bb5c-65b4a7d331fe",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-15T21:23:42.402Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "a91da090-98da-4263-bfd7-9ec3be29f0e8",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-16T16:03:32.979Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "e83d6a7d-2781-4bf3-9f68-1661563e92f3",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-16T16:58:43.182Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "4b6f716b-0a31-4f14-ac3c-4fa98740fd52",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-16T20:10:15.414Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "0a4daf46-0148-4126-9ee1-21b1c096a7f5",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-16T22:45:31.573Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "d2a2442e-9043-466a-bbb9-cf70f6309e51",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-16T23:05:22.159Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "c9d0c4b2-32f0-4ab0-a368-caba9d8efcbc",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-17T04:29:29.489Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "e54a7ffc-9831-4f5f-8c0e-2a3d987fc9b7",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-17T06:51:00.916Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "9c65240b-c23b-48c1-b3c1-0b706e715b43",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-17T13:59:20.427Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "0cc2aad6-5681-4a90-a594-f61bda495915",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-17T15:29:25.019Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "319fd2a2-1b5d-45bd-a1d5-24b539ef61cd",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-17T15:32:23.067Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "b662cc77-71a6-432f-a306-4334a8ae8119",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-17T16:14:10.885Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "d6bf1ee1-7444-4540-ab16-08f6fe8f2d7c",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-17T16:32:46.510Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "4f38d719-7010-41ee-a904-a8177b03cc8c",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-17T16:39:36.732Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "241278ee-ae1d-4022-be62-7d769f32f7fb",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-17T20:17:05.071Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "6a1ff54d-702a-4ded-afa1-b8f4c56d99e7",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-17T22:14:12.722Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "575e8c08-2dcb-4d38-80ec-72ca9bee1485",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-17T22:35:12.670Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "dd7678e5-f95b-47ff-b9f7-39e8f6a63ca1",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-17T22:58:20.175Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "719b6350-4d91-4396-b324-8b44758c8d93",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-17T23:27:13.179Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "2c9e3a47-982f-4a1f-bca0-b71eb4b03729",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-17T23:32:03.828Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "71323c60-7dff-43c0-9345-121eef27d234",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-17T23:52:03.926Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "716f4bbb-dd7a-4367-93d2-834acad8bcf4",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-18T00:42:30.593Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "bb16810b-1372-4b86-972f-266db1b4efbd",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-18T04:29:39.277Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    },
+    {
+      "schema": "mcf-agent-receipt/v1",
+      "identitySchema": "mcf-agent-identity/v1",
+      "receiptId": "950d7c70-be79-41fa-a7a6-8d508c2ce4f9",
+      "kind": "IDENTITY_BOOTSTRAP_RECONCILIATION_PENDING",
+      "status": "UNVERIFIED",
+      "createdAt": "2026-12-18T04:53:43.285Z",
+      "agent": {
+        "agentId": "Sofia",
+        "role": "Arquitetura de Software",
+        "pane": "workspace",
+        "contractRef": "docs/agentes/SOFIA.md",
+        "contractDigest": "06ffc53d7466471b1541070990b02acde1a7350a63cb41b1b299f3ef0f28b6f3"
+      },
+      "session": {
+        "sessionId": "f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "traceId": "f87c4439-492d-4253-bf82-32c1b084446e"
+      },
+      "envelope": null,
+      "evidence": {
+        "pane": "workspace",
+        "marker": "MCF_AGENT_READY agent_id=Sofia session_id=f31cdbc8-e92d-4241-9fb8-0ca0ff9c2f55",
+        "reason": "identity_bootstrap_user_anchor_not_found",
+        "userAnchorFound": false,
+        "markerObserved": false,
+        "conflictingAttempt": false,
+        "url": "https://gemini.google.com/app/b34e4e79954e739b"
+      }
+    }
+  ],
+  "updatedAt": "2026-12-18T04:53:43.286Z"
+}

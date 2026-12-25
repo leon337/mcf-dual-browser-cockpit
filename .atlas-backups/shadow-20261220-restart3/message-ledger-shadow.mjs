@@ -1,0 +1,272 @@
+// Shadow observer do ledger na Agent Bridge (E2E triângulo, 2026-12-20).
+//
+// Contrato shadow: observa e registra no ledger sem bloquear nem mandar
+// no fluxo atual. Toda observação é best-effort (try/catch no chamador e
+// aqui dentro): erro do shadow nunca altera o resultado do envio/ack.
+// Rollback por flag sem restart: a presença do arquivo flagFile liga a
+// observação; remover o arquivo desliga na próxima observação, com o
+// comportamento atual exato. Recriar o arquivo religa.
+//
+// Autoridade: o observador roda dentro da bridge (único escritor) e só
+// registra mensagens do triângulo Emily/Atlas/Mestre endereçadas aos
+// painéis/perfis canônicos. Remetente vem do envelope MCF v2 observado
+// no envio que a bridge executou; ack semântico só entra com ack_hash
+// D4 correto apresentado pelo destinatário (rota /v1/ledger-shadow/ack)
+// ou pelo ack medido da bridge (ackMarker aceito).
+
+import { existsSync } from 'node:fs';
+
+import { MessageLedger, ackHash, payloadHash } from './message-ledger.mjs';
+
+export const SHADOW_TRIANGLE = Object.freeze({
+  emily: { profileId: 'muse-emily', paneId: 'pane-a5648a4c98' },
+  atlas: { profileId: 'vision-lab-web', paneId: 'pane-a3662b9a4a' },
+  mestre: { profileId: 'mestre-mcf', paneId: 'pane-3f26ea1186' },
+});
+
+export const SHADOW_CONFIG = Object.freeze({
+  mode: 'shadow',
+  deadlineMs: 120_000,
+  leaseMs: 600_000,
+  backoffScheduleMs: [5_000, 15_000, 45_000],
+  agentCardTtlMs: 900_000,
+  thresholds: {
+    deliveredMaxMs: 15_000,
+    acceptedMaxMs: 90_000,
+    ackP95MaxMs: 60_000,
+    pssAlertDeltaMb: 300,
+    pssFailAfter5MinDeltaMb: 300,
+    pssFailPeakDeltaMb: 600,
+  },
+});
+
+const PRINCIPALS = {
+  'shadow:bridge': { agentId: 'bridge', profileId: 'bridge', role: 'bridge' },
+  'shadow:emily': { agentId: 'emily', profileId: 'muse-emily', role: 'agent' },
+  'shadow:atlas': { agentId: 'atlas', profileId: 'vision-lab-web', role: 'agent' },
+  'shadow:mestre': { agentId: 'mestre', profileId: 'mestre-mcf', role: 'agent' },
+  'shadow:leandro': { agentId: 'leandro', profileId: 'leandro', role: 'leandro' },
+};
+
+export function parseMcfEnvelope(message) {
+  const match = String(message || '').match(/\[MCF v2\]\s+([^\n]*)/);
+  if (!match) return null;
+  const fields = {};
+  for (const token of match[1].trim().split(/\s+/)) {
+    const eq = token.indexOf('=');
+    if (eq > 0) fields[token.slice(0, eq)] = token.slice(eq + 1);
+  }
+  if (!fields.id || !fields.de || !fields.para) return null;
+  return {
+    id: fields.id,
+    performative: fields.tipo || 'request',
+    risk: fields.nivel || 'T1',
+    fromAgent: fields.de.toLowerCase(),
+    toAgent: fields.para.toLowerCase(),
+    conversationId: fields.conversa || null,
+    respondsTo: fields['responde-a'] || null,
+  };
+}
+
+export class LedgerShadowObserver {
+  constructor({ dbPath, flagFile, now = () => Date.now() }) {
+    this.dbPath = dbPath;
+    this.flagFile = flagFile;
+    this.now = now;
+    this.ledger = null;
+    this.initialized = false;
+    this.metrics = {
+      observedSends: 0,
+      duplicateSuppressed: 0,
+      delivered: [],
+      accepted: [],
+      errors: [],
+    };
+    this.sentAt = new Map();
+  }
+
+  enabled() {
+    return Boolean(this.flagFile) && existsSync(this.flagFile);
+  }
+
+  #ensure() {
+    if (!this.ledger) {
+      this.ledger = new MessageLedger({
+        dbPath: this.dbPath,
+        now: this.now,
+        authenticate: (token) => PRINCIPALS[token] || null,
+        leaseMs: SHADOW_CONFIG.leaseMs,
+        backoffScheduleMs: SHADOW_CONFIG.backoffScheduleMs,
+      });
+    }
+    if (!this.initialized) {
+      for (const [agentId, { profileId }] of Object.entries(SHADOW_TRIANGLE)) {
+        this.ledger.registerAgent('shadow:bridge', {
+          agentId, profileId, cardVersion: '1.0',
+          capabilities: ['ack-semantico', 'shadow-e2e'],
+          cardTtlMs: SHADOW_CONFIG.agentCardTtlMs,
+        });
+      }
+      for (const [from, to] of [['emily', 'atlas'], ['atlas', 'mestre'], ['mestre', 'emily']]) {
+        try {
+          this.ledger.openConversation('shadow:bridge', {
+            id: `conv-${from}-${to}`,
+            participants: [from, to],
+            missionId: 'e2e-triangulo-shadow',
+          });
+        } catch { /* conversa já aberta em execução anterior */ }
+      }
+      this.ledger.recordConfig('shadow:bridge', { ...SHADOW_CONFIG });
+      this.initialized = true;
+    }
+    return this.ledger;
+  }
+
+  // Observa um envio executado pela bridge. Nunca lança.
+  observeSend({ pane, message, result } = {}) {
+    try {
+      if (!this.enabled()) return { shadow: false };
+      const envelope = parseMcfEnvelope(message);
+      if (!envelope) return { shadow: true, ignored: 'sem-envelope' };
+      const { fromAgent, toAgent } = envelope;
+      if (!SHADOW_TRIANGLE[fromAgent] || !SHADOW_TRIANGLE[toAgent]) {
+        return { shadow: true, ignored: 'fora-do-triangulo' };
+      }
+      const ledger = this.#ensure();
+      const conversationId = envelope.conversationId
+        && envelope.conversationId.startsWith('conv-')
+        ? envelope.conversationId
+        : `conv-${fromAgent}-${toAgent}`;
+      const existing = ledger.getMessage(envelope.id);
+      if (existing
+        && existing.from_agent === fromAgent
+        && existing.to_agent === toAgent
+        && existing.payload_hash === payloadHash({ body: String(message) })) {
+        this.metrics.duplicateSuppressed += 1;
+        return { shadow: true, status: 'duplicate_suppressed', id: envelope.id };
+      }
+      const sent = ledger.enqueue(`shadow:${fromAgent}`, {
+        id: envelope.id,
+        conversationId,
+        toAgent,
+        performative: envelope.performative === 'completed' ? 'completed' : 'request',
+        risk: ['T0', 'T1', 'T2'].includes(envelope.risk) ? envelope.risk : 'T1',
+        payload: { body: String(message) },
+        respondsTo: envelope.respondsTo,
+        deadline: new Date(this.now() + SHADOW_CONFIG.deadlineMs).toISOString(),
+        approvalAuth: envelope.risk === 'T2' ? 'shadow:leandro' : undefined,
+      });
+      if (sent.status === 'duplicate_suppressed') {
+        this.metrics.duplicateSuppressed += 1;
+        return { shadow: true, status: 'duplicate_suppressed', id: envelope.id };
+      }
+      this.metrics.observedSends += 1;
+      this.sentAt.set(envelope.id, this.now());
+      const expected = SHADOW_TRIANGLE[toAgent];
+      const observedProfileId = pane === expected.paneId
+        ? expected.profileId
+        : `unexpected-pane:${pane}`;
+      const dispatched = ledger.dispatch('shadow:bridge', envelope.id, {
+        observedProfileId,
+      });
+      if (dispatched.status === 'failed_closed') {
+        return { shadow: true, status: 'failed_closed', id: envelope.id };
+      }
+      if (result?.ok || result?.deliveryConfirmed || result?.domPresent) {
+        ledger.markDeliveredUnacked('shadow:bridge', envelope.id);
+        this.metrics.delivered.push({ id: envelope.id, at: this.now() });
+        return { shadow: true, status: 'delivered_unacked', id: envelope.id };
+      }
+      return { shadow: true, status: 'dispatching', id: envelope.id };
+    } catch (error) {
+      this.metrics.errors.push({ where: 'observeSend', error: String(error?.code || error?.message || error) });
+      return { shadow: true, error: String(error?.code || error?.message || error) };
+    }
+  }
+
+  // Ack semântico apresentado pelo destinatário com ack_hash D4.
+  observeAck({ id, performative = 'accepted', ackHash: provided } = {}) {
+    try {
+      if (!this.enabled()) return { shadow: false };
+      const ledger = this.#ensure();
+      const message = ledger.getMessage(id);
+      if (!message) return { shadow: true, error: 'unknown_message', id };
+      const result = ledger.transition(`shadow:${message.to_agent}`, id, performative, {
+        ackHash: provided,
+      });
+      if (performative === 'accepted') {
+        const started = this.sentAt.get(id);
+        this.metrics.accepted.push({
+          id,
+          latencyMs: started ? this.now() - started : null,
+        });
+      }
+      return { shadow: true, status: result.status, id };
+    } catch (error) {
+      this.metrics.errors.push({ where: 'observeAck', error: String(error?.code || error?.message || error) });
+      return { shadow: true, error: String(error?.code || error?.message || error), id };
+    }
+  }
+
+  // Ack medido da bridge (ackMarker aceito no painel do destinatário).
+  observeBridgeAck(entry) {
+    try {
+      if (!this.enabled() || !entry?.accepted) return { shadow: false };
+      const marker = String(entry.ackMarker || '');
+      const id = marker.startsWith('shadow:') ? marker.slice('shadow:'.length) : null;
+      if (!id) return { shadow: true, ignored: 'ack-sem-id-shadow' };
+      const ledger = this.#ensure();
+      const message = ledger.getMessage(id);
+      if (!message || message.state !== 'delivered_unacked') {
+        return { shadow: true, ignored: 'estado-nao-entregue', id };
+      }
+      return this.observeAck({
+        id,
+        performative: 'accepted',
+        ackHash: ackHash({
+          id,
+          payloadHash: message.payload_hash,
+          performative: 'accepted',
+          fromAgent: message.from_agent,
+          toAgent: message.to_agent,
+        }),
+      });
+    } catch (error) {
+      this.metrics.errors.push({ where: 'observeBridgeAck', error: String(error?.code || error?.message || error) });
+      return { shadow: true, error: String(error?.code || error?.message || error) };
+    }
+  }
+
+  status() {
+    const base = {
+      shadow: true,
+      enabled: this.enabled(),
+      config: SHADOW_CONFIG,
+      metrics: this.metrics,
+    };
+    if (!this.ledger) return { ...base, initialized: false };
+    const messages = this.ledger.listMessages();
+    return {
+      ...base,
+      initialized: this.initialized,
+      chain: this.ledger.verifyChain(),
+      stateHash: this.ledger.stateHash(),
+      events: this.ledger.listEvents().length,
+      messages: messages.map((m) => ({
+        id: m.id, conversationId: m.conversation_id, seq: m.seq,
+        from: m.from_agent, to: m.to_agent, state: m.state,
+        attempts: m.attempts, payloadHash: m.payload_hash,
+      })),
+    };
+  }
+
+  exportJsonl() {
+    return this.ledger ? this.ledger.exportJsonl() : '';
+  }
+
+  close() {
+    try { this.ledger?.close(); } catch { /* já fechado */ }
+    this.ledger = null;
+    this.initialized = false;
+  }
+}

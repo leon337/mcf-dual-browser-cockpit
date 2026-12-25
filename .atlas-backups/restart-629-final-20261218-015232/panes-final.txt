@@ -1,0 +1,15 @@
+chat-main	chat	ativo	ChatGPT · principal
+gemini-main	workspace	ativo	Gemini · workspace
+vision-lab-web	pane-3cf084d157	ativo	Atlas
+muse-leonardo-paulo	pane-f613b2af89	ativo	Muse · Resgate
+muse-emily	pane-a9b19ccbb3	ativo	Muse · Emily
+leo-mcf	pane-631fb87ee5	suspenso	Leo MCF
+leonardo-mcf	pane-caa5f7a62c	ativo	Leonardo MCF
+carlos-mcf	pane-dc7a08be98	ativo	Carlos MCF
+rafael-mcf	pane-81726e2674	suspenso	Muse · Rafael
+vision-lab-web	pane-303a62335b	ativo	missão #627	Atlas · Missão #627
+vision-lab-web	pane-1572180fa5	ativo	missão #629	Atlas · Missão #629
+mestre-mcf	pane-78f572bc9f	ativo	Mestre · Seleção #625/#627/#629
+muse-leonardo-paulo	pane-6ed2e84e3d	ativo	missão #629	Sofia · Missão #629
+muse-emily	pane-a5648a4c98	ativo	missão #629	Emily · Missão #629
+rafael-mcf	pane-fd018ba7c7	ativo	missão #625	Rafael · Missão #625

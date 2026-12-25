@@ -1,0 +1,1240 @@
+{
+  "schema": "mcf-dual-browser-control-catalog/v1",
+  "application": "MCF Multi-Chat Cockpit",
+  "baselineVersion": "0.8.0-alpha.1",
+  "ownerRepository": "https://github.com/leon337/mcf-dual-browser-cockpit",
+  "contract": {
+    "discovery": "GET /v1/control-catalog (authenticated, read-only)",
+    "native": "window.cockpit.discovery.getCatalog() (trusted renderer only)",
+    "localCli": "node bin/mcf-cockpit-discover.mjs --instance=notebook",
+    "noGenericExecute": true,
+    "noTokenInPayload": true,
+    "twoPanedOnly": false,
+    "bridgeRequiresLocalDescriptor": true,
+    "maxPanesPerInstance": 16,
+    "supportedProviders": [
+      "chatgpt",
+      "gemini",
+      "web"
+    ]
+  },
+  "limitations": [
+    "Buttons in cockpit shell do not have a generic bridge invoke route; IPC can only originate in trusted renderer.",
+    "HTTP POST is gated by PAUSE and individual endpoint policy; a route does not imply operational authorization.",
+    "Agent identity UNBOUND is not READY; browser delivery does not prove canonical agent signature.",
+    "Copying token to clipboard requires the native UI and can expose a secret to other local applications.",
+    "External navigation, capture and settings are side-effectful; tests use isolated profiles.",
+    "The dynamic stage supports up to sixteen registered WebContentsView panes per instance.",
+    "Canonical MCF agent identities and mission envelopes remain bound only to the two core panes chat/workspace."
+  ],
+  "uiControls": [
+    {
+      "id": "#addChatProvider",
+      "selector": "#addChatProvider",
+      "tag": "select",
+      "label": "Provedor para o novo chat",
+      "native": true,
+      "visibleConditional": false,
+      "action": "pane.configure",
+      "channel": null,
+      "authority": "trusted-renderer",
+      "risk": "changes-ui-only",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "#addChatProfile",
+      "selector": "#addChatProfile",
+      "tag": "select",
+      "label": "Perfil novo ou compartilhado",
+      "native": true,
+      "visibleConditional": false,
+      "action": "pane.configure-profile",
+      "channel": null,
+      "authority": "trusted-renderer",
+      "risk": "changes-ui-only",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "#addChatButton",
+      "selector": "#addChatButton",
+      "tag": "button",
+      "label": "Adicionar novo chat",
+      "native": true,
+      "visibleConditional": false,
+      "action": "pane.create",
+      "channel": "pane:create",
+      "authority": "trusted-renderer",
+      "risk": "creates-browser-surface",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "stageMode1x",
+      "selector": "#stageMode1x",
+      "tag": "button",
+      "label": "Mostrar 1 painel no palco",
+      "native": true,
+      "visibleConditional": false,
+      "action": "layout.setStageMode",
+      "channel": "layout:set-stage-mode",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "stageMode2x",
+      "selector": "#stageMode2x",
+      "tag": "button",
+      "label": "Mostrar 2 painéis no palco",
+      "native": true,
+      "visibleConditional": false,
+      "action": "layout.setStageMode",
+      "channel": "layout:set-stage-mode",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "stageMode2x2",
+      "selector": "#stageMode2x2",
+      "tag": "button",
+      "label": "Mostrar grade 2x2 no palco",
+      "native": true,
+      "visibleConditional": false,
+      "action": "layout.setStageMode",
+      "channel": "layout:set-stage-mode",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "stageMode3x2",
+      "selector": "#stageMode3x2",
+      "tag": "button",
+      "label": "Mostrar grade 3x2 no palco",
+      "native": true,
+      "visibleConditional": false,
+      "action": "layout.setStageMode",
+      "channel": "layout:set-stage-mode",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "stageMode3x3",
+      "selector": "#stageMode3x3",
+      "tag": "button",
+      "label": "Mostrar grade 3x3 no palco",
+      "native": true,
+      "visibleConditional": false,
+      "action": "layout.setStageMode",
+      "channel": "layout:set-stage-mode",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "controlCenterButton",
+      "selector": "#controlCenterButton",
+      "tag": "button",
+      "label": "Abrir configurações e observabilidade",
+      "native": true,
+      "visibleConditional": false,
+      "action": "open/closeControlCenter",
+      "channel": "layout:set-mode",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "bridgeButton",
+      "selector": "#bridgeButton",
+      "tag": "button",
+      "label": "Ativa API local para automação do navegador da direita",
+      "native": true,
+      "visibleConditional": false,
+      "action": "bridge.toggle",
+      "channel": "bridge:toggle",
+      "authority": "trusted-renderer",
+      "risk": "changes-bridge-state",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "takeoverButton",
+      "selector": "#takeoverButton",
+      "tag": "button",
+      "label": "Assumir controle manual ou devolver ao agente",
+      "native": true,
+      "visibleConditional": false,
+      "action": "bridge.takeover",
+      "channel": "bridge:takeover",
+      "authority": "trusted-renderer",
+      "risk": "changes-pause-state",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "pauseBridgeButton",
+      "selector": "#pauseBridgeButton",
+      "tag": "button",
+      "label": "Bloqueia novas ações; a ação em curso pode terminar",
+      "native": true,
+      "visibleConditional": false,
+      "action": "bridge.pause",
+      "channel": "bridge:pause",
+      "authority": "trusted-renderer",
+      "risk": "changes-pause-state",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "copyTokenButton",
+      "selector": "#copyTokenButton",
+      "tag": "button",
+      "label": "Copiar token da bridge",
+      "native": true,
+      "visibleConditional": true,
+      "action": "bridge.copyToken",
+      "channel": "bridge:copy-token",
+      "authority": "trusted-renderer",
+      "risk": "credential-to-clipboard",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "[data-control-tab=\"overview\"]",
+      "selector": "[data-control-tab=\"overview\"]",
+      "tag": "button",
+      "label": "[data-control-tab=\"overview\"]",
+      "native": true,
+      "visibleConditional": false,
+      "action": "switchControlPage",
+      "channel": null,
+      "authority": "trusted-renderer",
+      "risk": "changes-ui-only",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "[data-control-tab=\"observability\"]",
+      "selector": "[data-control-tab=\"observability\"]",
+      "tag": "button",
+      "label": "[data-control-tab=\"observability\"]",
+      "native": true,
+      "visibleConditional": false,
+      "action": "switchControlPage",
+      "channel": null,
+      "authority": "trusted-renderer",
+      "risk": "changes-ui-only",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "[data-control-tab=\"capabilities\"]",
+      "selector": "[data-control-tab=\"capabilities\"]",
+      "tag": "button",
+      "label": "Mecanismos",
+      "native": true,
+      "visibleConditional": false,
+      "action": "switchControlPage",
+      "channel": null,
+      "authority": "trusted-renderer",
+      "risk": "changes-ui-only",
+      "invocation": "UI only"
+    },
+    {
+      "id": "[data-control-tab=\"settings\"]",
+      "selector": "[data-control-tab=\"settings\"]",
+      "tag": "button",
+      "label": "[data-control-tab=\"settings\"]",
+      "native": true,
+      "visibleConditional": false,
+      "action": "switchControlPage",
+      "channel": null,
+      "authority": "trusted-renderer",
+      "risk": "changes-ui-only",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "refreshControlButton",
+      "selector": "#refreshControlButton",
+      "tag": "button",
+      "label": "refreshControlButton",
+      "native": true,
+      "visibleConditional": false,
+      "action": "refreshControlSnapshot",
+      "channel": "bridge:get-observability",
+      "authority": "trusted-renderer",
+      "risk": "read-only",
+      "invocation": "trusted renderer read; see IPC/API where available"
+    },
+    {
+      "id": "closeControlCenter",
+      "selector": "#closeControlCenter",
+      "tag": "button",
+      "label": "closeControlCenter",
+      "native": true,
+      "visibleConditional": false,
+      "action": "closeControlCenter",
+      "channel": "layout:set-mode",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "[data-open-tab=\"observability\"]",
+      "selector": "[data-open-tab=\"observability\"]",
+      "tag": "button",
+      "label": "[data-open-tab=\"observability\"]",
+      "native": true,
+      "visibleConditional": false,
+      "action": "switchControlPage",
+      "channel": null,
+      "authority": "trusted-renderer",
+      "risk": "changes-ui-only",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "catalogRefresh",
+      "selector": "#catalogRefresh",
+      "tag": "button",
+      "label": "Atualizar inventário",
+      "native": true,
+      "visibleConditional": false,
+      "action": "discovery.getCatalog",
+      "channel": "control:catalog",
+      "authority": "trusted-renderer",
+      "risk": "read-only",
+      "invocation": "trusted renderer read"
+    },
+    {
+      "id": "catalogCopy",
+      "selector": "#catalogCopy",
+      "tag": "button",
+      "label": "Copiar catálogo JSON",
+      "native": true,
+      "visibleConditional": false,
+      "action": "discovery.copyCatalog",
+      "channel": "control:copy-catalog",
+      "authority": "trusted-renderer",
+      "risk": "clipboard-sanitized",
+      "invocation": "trusted renderer copy of sanitized catalog"
+    },
+    {
+      "id": "settingsForm",
+      "selector": "#settingsForm",
+      "tag": "form",
+      "label": "settingsForm",
+      "native": true,
+      "visibleConditional": false,
+      "action": "settings.save",
+      "channel": "settings:save",
+      "authority": "trusted-renderer",
+      "risk": "writes-settings",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "settingsAutomationToggle",
+      "selector": "#settingsAutomationToggle",
+      "tag": "button",
+      "label": "settingsAutomationToggle",
+      "native": true,
+      "visibleConditional": false,
+      "action": "bridge.pause",
+      "channel": "bridge:pause",
+      "authority": "trusted-renderer",
+      "risk": "changes-pause-state",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "settingsStartBridge",
+      "selector": "#settingsStartBridge",
+      "tag": "input",
+      "label": "settingsStartBridge",
+      "native": true,
+      "visibleConditional": false,
+      "action": "settings.save via form",
+      "channel": "settings:save",
+      "authority": "trusted-renderer",
+      "risk": "writes-settings",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "settingsPort",
+      "selector": "#settingsPort",
+      "tag": "input",
+      "label": "settingsPort",
+      "native": true,
+      "visibleConditional": false,
+      "action": "settings.save via form",
+      "channel": "settings:save",
+      "authority": "trusted-renderer",
+      "risk": "writes-settings",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "settingsLayout",
+      "selector": "#settingsLayout",
+      "tag": "select",
+      "label": "settingsLayout",
+      "native": true,
+      "visibleConditional": false,
+      "action": "settings.save via form",
+      "channel": "settings:save",
+      "authority": "trusted-renderer",
+      "risk": "writes-settings",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "settingsRefresh",
+      "selector": "#settingsRefresh",
+      "tag": "select",
+      "label": "settingsRefresh",
+      "native": true,
+      "visibleConditional": false,
+      "action": "settings.save via form",
+      "channel": "settings:save",
+      "authority": "trusted-renderer",
+      "risk": "writes-settings",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "settingsEventLimit",
+      "selector": "#settingsEventLimit",
+      "tag": "select",
+      "label": "settingsEventLimit",
+      "native": true,
+      "visibleConditional": false,
+      "action": "settings.save via form",
+      "channel": "settings:save",
+      "authority": "trusted-renderer",
+      "risk": "writes-settings",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "saveSettingsButton",
+      "selector": "#saveSettingsButton",
+      "tag": "button",
+      "label": "saveSettingsButton",
+      "native": true,
+      "visibleConditional": false,
+      "action": "settings.save",
+      "channel": "settings:save",
+      "authority": "trusted-renderer",
+      "risk": "writes-settings",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "[data-pane][data-action]",
+      "selector": "[data-pane][data-action]",
+      "tag": "button",
+      "label": "Navegação do painel selecionado",
+      "native": true,
+      "visibleConditional": false,
+      "action": "browser.action",
+      "channel": "browser:action",
+      "authority": "trusted-renderer",
+      "risk": "mutates-browser",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "[data-address-for]",
+      "selector": "[data-address-for]",
+      "tag": "input",
+      "label": "Endereço ou pesquisa do chat selecionado",
+      "native": true,
+      "visibleConditional": false,
+      "action": "browser.navigate",
+      "channel": "browser:navigate",
+      "authority": "trusted-renderer",
+      "risk": "external-navigation",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "[data-go-for]",
+      "selector": "[data-go-for]",
+      "tag": "button",
+      "label": "Abrir endereço do chat selecionado",
+      "native": true,
+      "visibleConditional": false,
+      "action": "browser.navigate",
+      "channel": "browser:navigate",
+      "authority": "trusted-renderer",
+      "risk": "external-navigation",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "[data-external]",
+      "selector": "[data-external]",
+      "tag": "button",
+      "label": "Abrir chat no navegador padrão",
+      "native": true,
+      "visibleConditional": false,
+      "action": "browser.openExternal",
+      "channel": "browser:open-external",
+      "authority": "trusted-renderer",
+      "risk": "external-navigation",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "[data-close-pane]",
+      "selector": "[data-close-pane]",
+      "tag": "button",
+      "label": "Fechar painel adicional",
+      "native": true,
+      "visibleConditional": false,
+      "action": "pane.close",
+      "channel": "pane:close",
+      "authority": "trusted-renderer",
+      "risk": "closes-browser-surface",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "[data-suspend-pane]",
+      "selector": "[data-suspend-pane]",
+      "tag": "button",
+      "label": "Suspender painel adicional (libera memoria, login preservado)",
+      "native": true,
+      "visibleConditional": true,
+      "action": "pane.suspend",
+      "channel": "pane:suspend",
+      "authority": "trusted-renderer",
+      "risk": "closes-browser-surface",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "paletteButton",
+      "selector": "#paletteButton",
+      "tag": "button",
+      "label": "Buscar agente ou comando (Ctrl+K)",
+      "native": true,
+      "visibleConditional": false,
+      "action": "palette.open",
+      "channel": "layout:set-mode",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "paletteInput",
+      "selector": "#paletteInput",
+      "tag": "input",
+      "label": "Filtro da paleta de comando",
+      "native": true,
+      "visibleConditional": true,
+      "action": "palette.filter",
+      "channel": "layout:set-mode",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "settingsCompactChrome",
+      "selector": "#settingsCompactChrome",
+      "tag": "input",
+      "label": "Chrome compacto (redesign)",
+      "native": true,
+      "visibleConditional": false,
+      "action": "settings.save via form",
+      "channel": "settings:save",
+      "authority": "trusted-renderer",
+      "risk": "writes-settings",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "settingsFramelessWindow",
+      "selector": "#settingsFramelessWindow",
+      "tag": "input",
+      "label": "Janela sem barra de titulo do sistema (frameless; exige reiniciar)",
+      "native": true,
+      "visibleConditional": false,
+      "action": "settings.save via form",
+      "channel": "settings:save",
+      "authority": "trusted-renderer",
+      "risk": "writes-settings",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "settingsVisibleBaton",
+      "selector": "#settingsVisibleBaton",
+      "tag": "input",
+      "label": "Bastao visivel (badge do detentor no chip; missao #614)",
+      "native": true,
+      "visibleConditional": false,
+      "action": "settings.save via form",
+      "channel": "settings:save",
+      "authority": "trusted-renderer",
+      "risk": "writes-settings",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "windowMinimize",
+      "selector": "#windowMinimize",
+      "tag": "button",
+      "label": "Minimizar janela (frameless)",
+      "native": true,
+      "visibleConditional": true,
+      "action": "window.minimize",
+      "channel": "window:minimize",
+      "authority": "trusted-renderer",
+      "risk": "changes-window-state",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "windowMaximize",
+      "selector": "#windowMaximize",
+      "tag": "button",
+      "label": "Maximizar/restaurar janela (frameless)",
+      "native": true,
+      "visibleConditional": true,
+      "action": "window.maximizeToggle",
+      "channel": "window:maximize-toggle",
+      "authority": "trusted-renderer",
+      "risk": "changes-window-state",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "windowClose",
+      "selector": "#windowClose",
+      "tag": "button",
+      "label": "Fechar janela (frameless; estado e sessoes salvos)",
+      "native": true,
+      "visibleConditional": true,
+      "action": "window.close",
+      "channel": "window:close",
+      "authority": "trusted-renderer",
+      "risk": "closes-window",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    },
+    {
+      "id": "[data-zoom-pane]",
+      "selector": "[data-zoom-pane]",
+      "tag": "button",
+      "label": "Aumentar/diminuir/resetar zoom do painel (persistido por perfil)",
+      "native": true,
+      "visibleConditional": true,
+      "action": "pane.zoom",
+      "channel": "pane:zoom",
+      "authority": "trusted-renderer",
+      "risk": "changes-layout",
+      "invocation": "UI only (trusted renderer); no generic HTTP executor"
+    }
+  ],
+  "ipcChannels": [
+    {
+      "channel": "bridge:copy-token",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "bridge:get-observability",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "read-only"
+    },
+    {
+      "channel": "bridge:get-state",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "read-only"
+    },
+    {
+      "channel": "bridge:pause",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "bridge:takeover",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "bridge:toggle",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "browser:action",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "browser:get-states",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "read-only"
+    },
+    {
+      "channel": "browser:navigate",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "browser:open-external",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "control:catalog",
+      "exposedTo": "trusted local renderer via window.cockpit.discovery",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "read-only"
+    },
+    {
+      "channel": "control:copy-catalog",
+      "exposedTo": "trusted local renderer via window.cockpit.discovery",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "clipboard-sanitized"
+    },
+    {
+      "channel": "layout:preset",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "layout:set-mode",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "layout:set-split",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "layout:set-stage-mode",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "layout:set-grid-proportions",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "pane:close",
+      "exposedTo": "trusted local renderer via window.cockpit.browser",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "pane:create",
+      "exposedTo": "trusted local renderer via window.cockpit.browser",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "pane:focus",
+      "exposedTo": "trusted local renderer via window.cockpit.browser",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "pane:maximize",
+      "exposedTo": "trusted local renderer via window.cockpit.browser",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "pane:pin",
+      "exposedTo": "trusted local renderer via window.cockpit.browser",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "settings:get",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "read-only"
+    },
+    {
+      "channel": "settings:save",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "workspace:capture",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "pane:suspend",
+      "exposedTo": "trusted local renderer via window.cockpit.browser",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "pane:resume",
+      "exposedTo": "trusted local renderer via window.cockpit.browser",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "pane:zoom",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "window:minimize",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "window:maximize-toggle",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    },
+    {
+      "channel": "window:close",
+      "exposedTo": "trusted local renderer via window.cockpit",
+      "method": "ipcRenderer.invoke",
+      "authorization": "senderFrame+mainWindow.webContents",
+      "httpCallable": false,
+      "risk": "side-effect"
+    }
+  ],
+  "bridgeRoutes": [
+    {
+      "method": "GET",
+      "path": "/health",
+      "authorization": "none",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/accessibility",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/action",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/agent-receipts",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/agent-session/open",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/agent-sessions",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/agents",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/agents/bootstrap",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/atspi",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/auth-status",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; detects login/OAuth/2FA surfaces without exposing credentials"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/capture",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/capture-inline",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "exact pane only; no auto dispatch"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/click",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/control-catalog",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "available also when PAUSED; never returns credentials"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/discovery",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/events",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/events/snapshot",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/find-click",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/generation-status",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no cancellation"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/generation/recover",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "explicit confirmation + 90s stable fingerprint; checkpoint required"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/inline-input",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutate",
+      "constraints": "exact pane only; no auto dispatch"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/interactive",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/live/snapshot",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/live/stream",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/message",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/message-recovery",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no resending"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/message-recovery/acknowledge",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "explicit acknowledgement of uncertain delivery; no resend"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/messages/broadcast",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mission-cancel",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mission-envelope",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mission-reconcile",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/mission-result",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/mission-status",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/missions",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/navigate",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/baton",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; lists baton holders/reviewers/approvers per mission (#614)"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/baton/transfer",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; refused 422 unless objective, state, artifact, evidence and receiver are present; no GUI focus change"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/panes",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; lists active panes and stage state"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/panes/close",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; closes non-core pane"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/panes/suspend",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "Suspende um painel liberando RAM; guardas de geracao/loading/reconciliacao no main. Usado pelo modo painel ao vivo no celular (#623)."
+    },
+    {
+      "method": "POST",
+      "path": "/v1/panes/focus",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; focuses/pins pane or changes stage mode"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/panes/open",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; opens new dynamic pane up to 16 panes"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/parent-mission-status",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/pointer",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/recovery-checkpoint",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/state",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/text",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; no auto dispatch"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/type",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/upload-file",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; conditional backend checks"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/mission-sessions",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only; lists mission -> panes/threads registry per (mission, agent) pair (#629)"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mission-sessions/open",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; idempotent open/reuse/wake of the (mission, agent) thread, never duplicates the pair, measured active-pane ceiling with LRU suspension, no GUI focus change (#629)"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/mission-sessions/sweep",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "mutation",
+      "constraints": "requires unpaused + instance gates; dryRun lists idle candidates, otherwise suspends idle panes past 30min mission/60min main with dwell and delivery/generation/login guards (#629)"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/message-ack",
+      "authorization": "ephemeral bearer token + instance header",
+      "effect": "read",
+      "constraints": "read-only, outside mutation queue; consultable mission ack status by ackMarker or pane, reconciles late ack on read (#629)"
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "http": 200,
+  "ok": true,
+  "instanceId": "notebook",
+  "sessions": [
+    {
+      "missionId": "629",
+      "agent": "atlas",
+      "agentId": "atlas",
+      "profileId": "vision-lab-web",
+      "paneId": "pane-1572180fa5",
+      "threadUrl": "https://muse.ai/thread/ca836a37-fa5a-4cc8-ae6f-47631999b845",
+      "label": "Atlas · Missão #629",
+      "state": "active",
+      "createdAt": "2026-12-18T04:28:37.603Z",
+      "updatedAt": "2026-12-18T04:53:32.184Z",
+      "lastUsedAt": null
+    },
+    {
+      "missionId": "629",
+      "agent": "emily",
+      "agentId": "emily",
+      "profileId": "muse-emily",
+      "paneId": "pane-a5648a4c98",
+      "threadUrl": "https://muse.ai/thread/6a13cf57-05a8-41b9-a95a-63a4d5ea20e7",
+      "label": "Emily · Missão #629",
+      "state": "active",
+      "createdAt": "2026-12-18T04:28:37.604Z",
+      "updatedAt": "2026-12-18T05:18:04.061Z",
+      "lastUsedAt": "2026-12-18T05:18:04.061Z"
+    },
+    {
+      "missionId": "629",
+      "agent": "sofia",
+      "agentId": "sofia",
+      "profileId": "muse-leonardo-paulo",
+      "paneId": "pane-6ed2e84e3d",
+      "threadUrl": "https://muse.ai/thread/12f6f02b-e5f6-4573-b3a7-8c1c1623e2c3",
+      "label": "Sofia · Missão #629",
+      "state": "active",
+      "createdAt": "2026-12-18T04:28:37.604Z",
+      "updatedAt": "2026-12-18T05:18:04.271Z",
+      "lastUsedAt": "2026-12-18T05:18:04.271Z"
+    }
+  ]
+}

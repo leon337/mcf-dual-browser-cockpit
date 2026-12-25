@@ -1,0 +1,20 @@
+{
+  "schema": "mcf-cockpit-baton/v1",
+  "updatedAt": "2026-12-17T16:14:17.935Z",
+  "batons": [
+    {
+      "missionId": "614",
+      "holder": "Atlas",
+      "previousHolder": "Carlos",
+      "reviewer": "Sofia",
+      "approver": "Leandro",
+      "objective": "Comunicacao confiavel MCF: envelope, entrega sem foco e bastao visivel",
+      "state": "bastao visivel entregue e provado ao vivo; aceite Gemini pendente",
+      "artifact": "cockpit PR #40 merge 16781eb",
+      "evidence": "suite 237/237 + CI verde + reinicio coordenado + badge provado (ciclo Carlos) + screenshot CDP",
+      "receiver": "Atlas",
+      "transfers": 3,
+      "updatedAt": "2026-12-17T16:14:17.934Z"
+    }
+  ]
+}

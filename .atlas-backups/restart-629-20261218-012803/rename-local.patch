@@ -1,0 +1,140 @@
+diff --git a/src/main/bridge.mjs b/src/main/bridge.mjs
+index bc0e1f6..3478895 100644
+--- a/src/main/bridge.mjs
++++ b/src/main/bridge.mjs
+@@ -43,6 +43,7 @@ export class LocalAgentBridge {
+     openPane = null,
+     closePane = null,
+     suspendPane = null,
++    renamePane = null,
+     focusPane = null,
+     prepareBackgroundPane = null,
+     getStageState = null,
+@@ -88,6 +89,7 @@ export class LocalAgentBridge {
+     this.openPane = typeof openPane === 'function' ? openPane : null;
+     this.closePane = typeof closePane === 'function' ? closePane : null;
+     this.suspendPane = typeof suspendPane === 'function' ? suspendPane : null;
++    this.renamePane = typeof renamePane === 'function' ? renamePane : null;
+     this.focusPane = typeof focusPane === 'function' ? focusPane : null;
+     this.prepareBackgroundPane = typeof prepareBackgroundPane === 'function'
+       ? prepareBackgroundPane : null;
+@@ -1433,6 +1435,17 @@ export class LocalAgentBridge {
+         return json(res, status, result ?? { ok: false, error: 'pane_close_failed' });
+       }
+ 
++      if (req.method === 'POST' && requestUrl.pathname === '/v1/panes/rename') {
++        if (typeof this.renamePane !== 'function') {
++          return json(res, 503, { ok: false, error: 'pane_management_unavailable' });
++        }
++        const body = await readJson(req);
++        const result = await this.renamePane(body?.pane ?? body?.paneId ?? '', body?.label ?? '');
++        const status = result?.ok ? 200
++          : result?.error === 'pane_not_found' ? 404 : 400;
++        return json(res, status, result ?? { ok: false, error: 'pane_rename_failed' });
++      }
++
+       // Suspender painel (missao MCF #623): o modo painel ao vivo no
+       // celular acorda o painel ao abrir e pede suspensao ao sair, se ele
+       // ja estava suspenso. As guardas de seguranca (geracao, loading,
+diff --git a/src/main/main.mjs b/src/main/main.mjs
+index d9a789e..f81fa65 100644
+--- a/src/main/main.mjs
++++ b/src/main/main.mjs
+@@ -2187,7 +2187,13 @@ function createViews() {
+         id: savedPane.id,
+         provider: savedPane.provider,
+         profileId: savedPane.profileId,
+-        label: String(savedPane.label || '').slice(0, 80),
++        // Migracao 2026-12-17: painel canonico do Atlas (perfil
++        // vision-lab-web) ficou rotulado 'Nova Conversa'; nome canonico
++        // e 'Atlas' (mesmo que atlas_mode.py espera).
++        label: (savedPane.profileId === 'vision-lab-web'
++          && String(savedPane.label || '').trim() === 'Nova Conversa')
++          ? 'Atlas'
++          : String(savedPane.label || '').slice(0, 80),
+         url: savedPane.url,
+         suspended: bootPlan.get(savedPane.id) === 'suspended',
+       });
+@@ -2249,6 +2255,7 @@ function createWindow() {
+     focusPane: focusStagePane,
+     prepareBackgroundPane,
+     suspendPane,
++    renamePane,
+     getStageState,
+     inspectPaneAuth,
+     onAgentPaneActivity: notifyAgentPaneActivity,
+@@ -2742,6 +2749,27 @@ function resumePane(paneId) {
+   return { ok: true, paneId: id, suspended: false, stage: getStageState(), states: listPaneStates() };
+ }
+ 
++function renamePane(paneId, label) {
++  const id = paneRegistry.resolveId(paneId);
++  if (!id) return { ok: false, error: 'pane_not_found' };
++  const previousLabel = paneRegistry.describe(id)?.label ?? '';
++  let pane;
++  try {
++    pane = paneRegistry.rename(id, String(label ?? ''));
++  } catch (error) {
++    return { ok: false, error: error.message || 'invalid_label' };
++  }
++  if (viewState[id]) viewState[id].title = pane.label;
++  scheduleRuntimeStatePersist();
++  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
++    mainWindow.webContents.send('browser:state', {
++      pane: 'layout', panes: listPaneStates(), ...getStageState(),
++    });
++  }
++  emitBridgeEvent({ level: 'ok', message: `Painel renomeado: ${previousLabel} -> ${pane.label} (${id})` });
++  return { ok: true, pane, previousLabel };
++}
++
+ function closeAdditionalPane(paneId) {
+   const id = paneRegistry.resolveId(paneId);
+   if (!id) return { ok: false, error: 'pane_not_found' };
+@@ -2988,6 +3016,7 @@ handleTrusted('browser:get-states', () => ({
+ 
+ handleTrusted('pane:create', (_event, input) => createAdditionalPane(input ?? {}));
+ handleTrusted('pane:close', (_event, paneId) => closeAdditionalPane(paneId));
++handleTrusted('pane:rename', (_event, paneId, label) => renamePane(paneId, label));
+ handleTrusted('pane:suspend', (_event, paneId) => suspendPane(paneId));
+ handleTrusted('pane:resume', (_event, paneId) => resumePane(paneId));
+ handleTrusted('pane:focus', (_event, paneId) => focusStagePane(paneId));
+diff --git a/src/main/pane-registry.mjs b/src/main/pane-registry.mjs
+index b641ef5..0b09eaa 100644
+--- a/src/main/pane-registry.mjs
++++ b/src/main/pane-registry.mjs
+@@ -120,6 +120,16 @@ export class PaneRegistry {
+     return true;
+   }
+ 
++  rename(requested, label) {
++    const id = this.resolveId(requested);
++    if (!id) return null;
++    if (typeof label !== 'string' || !label.trim() || label.trim().length > 80) {
++      throw new TypeError('invalid_label');
++    }
++    this.#panes.get(id).label = label.trim();
++    return this.describe(id);
++  }
++
+   unregister(requested) {
+     const id = this.resolveId(requested);
+     return id ? this.#panes.delete(id) : false;
+diff --git a/test/pane-registry.test.mjs b/test/pane-registry.test.mjs
+index 26adaa2..0f8a64b 100644
+--- a/test/pane-registry.test.mjs
++++ b/test/pane-registry.test.mjs
+@@ -80,3 +80,13 @@ test('unregistered or destroyed panes cannot be controlled', () => {
+   assert.equal(r.unregister('chat'), true);
+   assert.equal(r.resolveId('chat'), null);
+ });
++
++test('rename updates label in place and validates input', () => {
++  const r = registry();
++  r.register(pane('pane-1', { label: 'Nova Conversa' }));
++  assert.equal(r.rename('pane-1', ' Atlas ').label, 'Atlas');
++  assert.equal(r.describe('pane-1').label, 'Atlas');
++  assert.equal(r.rename('unknown', 'Atlas'), null);
++  assert.throws(() => r.rename('pane-1', '  '), /invalid_label/);
++  assert.throws(() => r.rename('pane-1', 'x'.repeat(81)), /invalid_label/);
++});

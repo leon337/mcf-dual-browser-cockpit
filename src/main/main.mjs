@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { LocalAgentBridge } from './bridge.mjs';
+import { LedgerShadowObserver } from './message-ledger-shadow.mjs';
 import { buildControlCatalog } from './control-catalog.mjs';
 import { PaneAgentRuntime } from './agent-runtime.mjs';
 import { agentBindingsForProfile, agentMissionIdForProfile } from './agent-identity.mjs';
@@ -2271,7 +2272,21 @@ function createWindow() {
   mkdirSync(uploadDir, { recursive: true });
 
   paneAgentRuntime = createPaneAgentIdentityRuntime();
+  // Shadow do ledger atrás de flag (arquivo em userData; rollback sem
+  // restart removendo o arquivo). Sem flag/env, observador desligado.
+  let ledgerShadow = null;
+  try {
+    const shadowFlagFile = path.join(app.getPath('userData'), 'message-ledger-shadow.enabled');
+    if (process.env.MCF_LEDGER_SHADOW === '1' && !existsSync(shadowFlagFile)) {
+      writeFileSync(shadowFlagFile, '1\n');
+    }
+    ledgerShadow = new LedgerShadowObserver({
+      dbPath: path.join(app.getPath('userData'), 'message-ledger-shadow.sqlite3'),
+      flagFile: shadowFlagFile,
+    });
+  } catch { ledgerShadow = null; }
   bridge = new LocalAgentBridge({
+    ledgerShadow,
     getWorkspaceWebContents: activeWorkspaceWebContents,
     getPaneWebContents: getPane,
     getPaneProvider,

@@ -1,0 +1,60 @@
+{
+  "http": 200,
+  "ok": true,
+  "pane": "pane-6ed2e84e3d",
+  "method": "button",
+  "domPresent": true,
+  "deliveryConfirmed": true,
+  "accepted": true,
+  "acceptanceEvidence": "ack_marker",
+  "sendingStatus": false,
+  "ackMarker": "OK-629-SOFIA-011EDC26",
+  "ackStatusUrl": "/v1/message-ack?ackMarker=OK-629-SOFIA-011EDC26",
+  "wake": {
+    "clicked": true,
+    "clickMethod": "sendInputEvent",
+    "polls": 20,
+    "waitedMs": 2766,
+    "timeoutMs": 3000,
+    "lastProbe": {
+      "composerPresent": true,
+      "composerEditable": true,
+      "composerFocused": true,
+      "priorSending": false,
+      "generationActive": false,
+      "visibility": "visible",
+      "mutations": 0,
+      "msSinceLastMutation": 2765
+    },
+    "ok": true,
+    "skipped": false,
+    "degraded": false,
+    "warm": false,
+    "reason": "cold_wake_dwell_elapsed"
+  },
+  "backgroundPrepared": {
+    "wasSuspended": false,
+    "wasHidden": false
+  },
+  "composerCleared": true,
+  "conversationAdvanced": true,
+  "userMessageCount": 2,
+  "userMessageId": null,
+  "baselineAssistantMessageId": null,
+  "postSendStable": true,
+  "postSendCleanup": null,
+  "url": "https://muse.ai/thread/12f6f02b-e5f6-4573-b3a7-8c1c1623e2c3",
+  "title": "Conversa — Sofia",
+  "mission": {
+    "missionId": "629",
+    "agent": "sofia",
+    "paneId": "pane-6ed2e84e3d",
+    "action": "reuse",
+    "reused": true,
+    "wake": false,
+    "label": "Sofia · Missão #629",
+    "agentId": "sofia",
+    "threadUrl": "https://muse.ai/thread/12f6f02b-e5f6-4573-b3a7-8c1c1623e2c3",
+    "ackMarker": "OK-629-SOFIA-011EDC26"
+  }
+}

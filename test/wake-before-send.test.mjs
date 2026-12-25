@@ -255,12 +255,16 @@ test('wake probe builders emit valid JS with contract markers', () => {
 
 // --- Integracao com o caminho oficial de envio do bridge ---
 
-function fakePane({ wakeState, verification, events }) {
+function fakePane({ wakeState, verification, events, focusWorks = true }) {
   return {
     isDestroyed: () => false,
     getURL: () => 'https://muse.ai/thread/teste',
     getTitle: () => 'Carlos',
     isLoading: () => false,
+    focus: () => {
+      events.push('wc-focus');
+      if (focusWorks) wakeState.documentHasFocus = true;
+    },
     sendInputEvent: event => {
       events.push('input:' + event.type + ':' + event.x + ',' + event.y);
       if (event.type === 'mouseUp') {
@@ -421,4 +425,113 @@ test('stuck sending is diagnosed and never resent blindly', async () => {
   assert.equal(again.error, 'message_delivery_reconciliation_required');
   assert.equal(events.filter(e => e === 'insert').length, 1);
   assert.equal(events.filter(e => e === 'send-click').length, 1);
+});
+
+test('#50: classifyWakeProbe marca inativo so com documentHasFocus=false explicito', () => {
+  assert.equal(classifyWakeProbe(awakeProbe({ documentHasFocus: false })).inactive, true);
+  assert.equal(classifyWakeProbe(awakeProbe({ documentHasFocus: true })).inactive, false);
+  assert.equal(classifyWakeProbe(awakeProbe()).inactive, false);
+  assert.equal(classifyWakeProbe(awakeProbe({ visibility: 'hidden' })).inactive, false);
+});
+
+test('#50: painel quente inativo nao pula o wake; clique que foca o documento acorda', async () => {
+  const clock = fakeClock();
+  let clicked = false;
+  const result = await wakeBeforeSend({
+    now: clock.now, sleep: clock.sleep,
+    lastActivityAt: clock.current - 5000,
+    click: async probeState => {
+      clicked = true;
+      assert.equal(probeState.documentHasFocus, false);
+      return { method: 'sendInputEvent', documentFocusAttempted: true };
+    },
+    probe: async mode => {
+      if (mode === 'cleanup') return { ok: true, cleaned: true };
+      return awakeProbe({
+        composerFocused: true,
+        documentHasFocus: clicked,
+      });
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.skipped, false);
+  assert.notEqual(result.reason, 'already_awake_warm');
+  assert.equal(result.documentFocusAttempted, true);
+  assert.equal(result.lastProbe.inactive, false);
+});
+
+test('#50: inativo persistente aborta retrySafe antes de preencher, mesmo quente', async () => {
+  for (const lastActivityAt of [null, 1_000_000 - 5000]) {
+    const clock = fakeClock();
+    const result = await wakeBeforeSend({
+      now: clock.now, sleep: clock.sleep, lastActivityAt,
+      config: { timeoutMs: 300, pollMs: 50 },
+      click: async () => ({ method: 'sendInputEvent', documentFocusAttempted: true }),
+      probe: async mode => (mode === 'cleanup'
+        ? { ok: true, cleaned: true }
+        : awakeProbe({ composerFocused: true, documentHasFocus: false })),
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.error, 'chat_wake_inactive');
+    assert.equal(result.retrySafe, true);
+    assert.equal(result.resent, false);
+    assert.equal(result.lastProbe.inactive, true);
+  }
+});
+
+test('#50: bridge chama wc.focus() antes do clique sintetico em painel inativo', async () => {
+  const events = [];
+  const wakeState = awakeProbe({ composerFocused: true, documentHasFocus: false });
+  const wc = fakePane({
+    wakeState, events,
+    verification: {
+      ok: true, composerCleared: true, conversationAdvanced: true, sent: true,
+      domPresent: true, deliveryConfirmed: true, accepted: true,
+      messageMatchesLastUserTurn: true, sendingStatus: false,
+      url: 'https://muse.ai/thread/teste', userMessageCount: 2,
+      lastUserMessageId: 'user-new', lastAssistantMessageId: 'assistant-old',
+      baselineLastAssistantMessageId: 'assistant-old',
+    },
+  });
+  const bridge = new LocalAgentBridge({
+    getWorkspaceWebContents: () => wc,
+    getPaneWebContents: () => wc,
+    captureDir: os.tmpdir(),
+    instanceId: 'test',
+    wakeBeforeSend: fastWake,
+    messageVerifyPollMs: 1,
+  });
+  const result = await bridge.sendMessage('chat', 'acorda painel');
+  assert.equal(result.ok, true);
+  assert.equal(result.wake.documentFocusAttempted, true);
+  assert.ok(events.indexOf('wc-focus') >= 0);
+  assert.ok(events.indexOf('wc-focus') < events.findIndex(e => e.startsWith('input:mouseDown')));
+  assert.ok(events.indexOf('wc-focus') < events.indexOf('insert'));
+  // Segundo envio: ativo e quente, pula sem novo foco/clique.
+  const second = await bridge.sendMessage('chat', 'de novo');
+  assert.equal(second.ok, true);
+  assert.equal(second.wake.reason, 'already_awake_warm');
+  assert.equal(events.filter(e => e === 'wc-focus').length, 1);
+});
+
+test('#50: bridge nunca insere texto se o documento segue inativo', async () => {
+  const events = [];
+  const wakeState = awakeProbe({ composerFocused: true, documentHasFocus: false });
+  const wc = fakePane({ wakeState, events, verification: { ok: true }, focusWorks: false });
+  const bridge = new LocalAgentBridge({
+    getWorkspaceWebContents: () => wc,
+    getPaneWebContents: () => wc,
+    captureDir: os.tmpdir(),
+    instanceId: 'test',
+    wakeBeforeSend: { ...fastWake, timeoutMs: 60 },
+    messageVerifyPollMs: 1,
+  });
+  const result = await bridge.sendMessage('chat', 'nao deve digitar inativo');
+  assert.equal(result.ok, false);
+  assert.equal(result.error, 'chat_wake_inactive');
+  assert.equal(result.retrySafe, true);
+  assert.equal(result.resent, false);
+  assert.equal(events.includes('wc-focus'), true);
+  assert.equal(events.includes('insert'), false);
+  assert.equal(events.includes('send-click'), false);
 });
